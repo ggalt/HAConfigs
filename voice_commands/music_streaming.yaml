@@ -80,16 +80,40 @@
           - "0"
           - "250"
     - variables:
-        station_id: >
-          {{ state_attr(player_entity, 'query_result')['loop_loop']
-             | selectattr('name', 'search', '(?i)' ~ trigger.slots.station | trim)
-             | map(attribute='id')
-             | first | default('') }}
-        station_name: >
-          {{ state_attr(player_entity, 'query_result')['loop_loop']
-             | selectattr('name', 'search', '(?i)' ~ trigger.slots.station | trim)
-             | map(attribute='name')
-             | first | default('') }}
+        spoken: "{{ trigger.slots.station | trim | regex_replace('[.!?,]+$', '') }}"
+        stations: "{{ state_attr(player_entity, 'query_result')['loop_loop'] | default([]) }}"
+    # Pick the closest station name. Names are compared lowercase, accents
+    # folded, "&"/"N'" read as "and", without punctuation, a leading "the" or
+    # a trailing "radio". Rank: exact, starts with, contains (whole words);
+    # then the same on a sound-alike skeleton (consonants only, doubled
+    # letters and silent gh dropped) so STT spellings like "Bob Sager" or
+    # "Stealy Dan" still find "Bob Seger Radio" / "Steely Dan Radio".
+    # Ties go to the shorter name.
+    - variables:
+        best: >
+          {% macro words(x) %}{{ (' ' ~ x | lower
+              | replace('ö','o') | replace('ü','u') | replace('ä','a') | replace('é','e') | replace('è','e') | replace('ê','e')
+              | replace('á','a') | replace('à','a') | replace('ā','a') | replace('í','i') | replace('ï','i') | replace('ñ','n')
+              | replace('ç','c') | replace('ó','o') | replace('ō','o') | replace('ú','u') | replace('&', ' and ')
+              | regex_replace("['\u2019]", '') | regex_replace('[^a-z0-9]+', ' ') ~ ' ')
+              | replace(' n ', ' and ') | regex_replace(' radio $', ' ') | regex_replace('^ the ', ' ') | trim }}{% endmacro %}
+          {% macro skel(x) %}{{ words(x) | replace('gh', '') | replace('ph', 'f') | regex_replace('[cq]', 'k') | replace('z', 's') | regex_replace('(?<=[a-z])[aeiouyhw]', '') | regex_replace('([a-z])\\1+', '\\1') }}{% endmacro %}
+          {% set w = words(spoken) %}{% set k = skel(spoken) %}
+          {% set ns = namespace(score=99, len=99999, id='', name='') %}
+          {% if w != '' %}
+          {% for st in stations %}
+            {% set tw = words(st.name) %}{% set tk = skel(st.name) %}
+            {% set s = 0 if tw == w else (1 if tw.startswith(w ~ ' ') else (2 if (' ' ~ w ~ ' ') in (' ' ~ tw ~ ' ')
+                  else (3 if tk == k else (4 if tk.startswith(k ~ ' ') else (5 if (' ' ~ k ~ ' ') in (' ' ~ tk ~ ' ') else 9))))) %}
+            {% if s < 9 and (s < ns.score or (s == ns.score and tw | length < ns.len)) %}
+              {% set ns.score = s %}{% set ns.len = tw | length %}{% set ns.id = st.id | string %}{% set ns.name = st.name %}
+            {% endif %}
+          {% endfor %}
+          {% endif %}
+          {{ {'id': ns.id, 'name': ns.name, 'score': ns.score} | tojson }}
+    - variables:
+        station_id: "{{ best.id }}"
+        station_name: "{{ best.name }}"
     - if:
         - condition: template
           value_template: "{{ station_name != '' }}"
@@ -105,7 +129,7 @@
               - "item_id:{{ station_id }}"
         - set_conversation_response: "Playing {{ station_name }} on Pandora"
       else:
-        - set_conversation_response: "Sorry, I couldn't find {{ trigger.slots.station }} on Pandora"
+        - set_conversation_response: "Sorry, I couldn't find a {{ spoken }} station on Pandora"
 
 # ##################################################
 # Voice: Streaming test
