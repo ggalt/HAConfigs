@@ -170,3 +170,42 @@
         - set_conversation_response: "Checked {{ item | lower }} off the {{ list_label }}."
       else:
         - set_conversation_response: "I couldn't find {{ item | lower }} on the {{ list_label }}."
+
+# ##################################################
+# Voice: List the lists
+# Names every AnyList list with its count of unchecked items.
+# Lists come from the integration itself, so new AnyList lists
+# show up here even before they get a spoken name above.
+# ##################################################
+- id: "voice_anylist_list_lists"
+  alias: "Voice: List shopping lists"
+  trigger:
+    - platform: conversation
+      command:
+        - "what lists do I have"
+        - "what lists are there"
+        - "what are my lists"
+        - "(list|name|read) [all] [of] my lists"
+        - "which lists do I have"
+  action:
+    - variables:
+        lists: *anylist_lists
+    - set_conversation_response: >
+        {% set ns = namespace(parts=[]) %}
+        {% set todo = integration_entities('any_list') | select('match', 'todo\.') | sort | list %}
+        {% set default = 'todo.alexa_shopping_list_2' %}
+        {% set todo = (todo | select('eq', default) | list) + (todo | reject('eq', default) | list) %}
+        {% for e in todo %}
+          {% set label = (lists.values() | selectattr(0, 'eq', e) | map(attribute=1) | first)
+                         | default(state_attr(e, 'friendly_name') | trim ~ ' list', true) %}
+          {% set n = states(e) | int(0) %}
+          {% set count = 'no items' if n == 0 else ('one item' if n == 1 else n ~ ' items') %}
+          {% set ns.parts = ns.parts + ['the ' ~ label ~ ' with ' ~ count] %}
+        {% endfor %}
+        {% if ns.parts | count == 0 %}
+          I couldn't find any AnyList lists.
+        {% elif ns.parts | count == 1 %}
+          You have one list: {{ ns.parts[0] }}.
+        {% else %}
+          You have {{ ns.parts | count }} lists: {{ ns.parts[:-1] | join(', ') }}, and {{ ns.parts[-1] }}.
+        {% endif %}
