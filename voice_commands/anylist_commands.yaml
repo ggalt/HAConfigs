@@ -48,7 +48,7 @@
         key: >
           {{ spoken_list | lower | replace('-', ' ') | regex_replace('[^a-z ]', '')
              | regex_replace(' +', ' ') | trim
-             | replace('twain heart', 'twain harte') | replace('twain hart ', 'twain harte ')
+             | regex_replace('^(tw[a-z]*?ne?|train) ?(harte|hart|hearts|heart|hard) ', 'twain harte ')
              | replace('todo', 'to do') }}
     - variables:
         entity: "{{ lists[key][0] if key in lists else '' }}"
