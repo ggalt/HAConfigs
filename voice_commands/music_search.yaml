@@ -1,77 +1,24 @@
 # ##################################################
-# Voice: Play album by title
-# Plays an album searched by title only
+# Voice: Play album (by title, optionally "by {artist}")
+# One automation for both forms: "play the album X by Y" can match either
+# sentence, so both are handled the same way. Steps:
+#   1. If there's an artist (slot, or " by " inside the title), find the
+#      artist and pick the closest album of theirs.
+#   2. Else / not found: search the whole phrase as a title (handles
+#      titles containing "by", e.g. "Stand by Me").
+#   3. Still nothing and an artist was given: exact title match by anyone
+#      (covers a misheard artist name).
+# Album and artist picks rank exact > starts with > contains, shortest
+# first, ignoring case, punctuation and a leading "the" -- never just
+# LMS's first substring hit ("Dark Side of the Moon Bounce").
 # ##################################################
 - id: "voice_play_album_by_title"
-  alias: "Voice: Play album by title"
+  alias: "Voice: Play album"
   trigger:
     - platform: conversation
       command:
         - "play [the] album {album}"
         - "put on [the] album {album}"
-  variables:
-    device_name: "{{ device_attr(trigger.device_id, 'name') | lower | replace(' ', '_') | replace('-', '_') }}"
-    player_entity: "{{ states('sensor.' ~ device_name ~ '_player_entity') }}"
-  action:
-    - variables:
-        wanted: "{{ trigger.slots.album | trim | regex_replace('[.!?,]+$', '') }}"
-    - service: squeezebox.call_query
-      target:
-        entity_id: "{{ player_entity }}"
-      data:
-        command: albums
-        parameters:
-          - "0"
-          - "50"
-          - "search:{{ wanted }}"
-          - "tags:l"
-    - variables:
-        albums: "{{ state_attr(player_entity, 'query_result')['albums_loop'] | default([]) }}"
-    # Pick the closest title, not LMS's first substring hit ("Dark Side of
-    # the Moon" also matches "Dark Side of the Moon Bounce"). Rank: exact,
-    # starts with, contains, other; ties go to the shorter title. Titles are
-    # compared lowercase without a leading "the" or punctuation.
-    - variables:
-        best: >
-          {% set norm = wanted | lower | regex_replace('^the ', '') | regex_replace('[^a-z0-9]', '') %}
-          {% set ns = namespace(score=99, len=99999, id='', name='') %}
-          {% for a in albums %}
-            {% set t = a.album | lower | regex_replace('^the ', '') | regex_replace('[^a-z0-9]', '') %}
-            {% set s = 0 if t == norm else (1 if t.startswith(norm) else (2 if norm in t else 3)) %}
-            {% if s < ns.score or (s == ns.score and t | length < ns.len) %}
-              {% set ns.score = s %}{% set ns.len = t | length %}
-              {% set ns.id = a.id | string %}{% set ns.name = a.album %}
-            {% endif %}
-          {% endfor %}
-          {{ {'id': ns.id, 'album': ns.name} | tojson }}
-    - if:
-        - condition: template
-          value_template: "{{ best.id == '' }}"
-      then:
-        - set_conversation_response: "I couldn't find an album called {{ wanted }}."
-        - stop: "No matching album"
-    - variables:
-        album_id: "{{ best.id }}"
-        album_name: "{{ best.album }}"
-    - service: squeezebox.call_method
-      target:
-        entity_id: "{{ player_entity }}"
-      data:
-        command: playlist
-        parameters:
-          - loadtracks
-          - "album.id={{ album_id }}"
-    - set_conversation_response: "Playing {{ album_name }}"
-
-# ##################################################
-# Voice: Play album by title and artist
-# Plays an album searched by title, filtered by artist
-# ##################################################
-- id: "voice_play_album_by_artist"
-  alias: "Voice: Play album by title and artist"
-  trigger:
-    - platform: conversation
-      command:
         - "play [the] album {album} by {artist}"
         - "put on [the] album {album} by {artist}"
   variables:
@@ -79,58 +26,126 @@
     player_entity: "{{ states('sensor.' ~ device_name ~ '_player_entity') }}"
   action:
     - variables:
-        wanted: "{{ trigger.slots.album | trim | regex_replace('[.!?,]+$', '') }}"
-        artist: "{{ trigger.slots.artist | trim | regex_replace('[.!?,]+$', '') }}"
-    - service: squeezebox.call_query
-      target:
-        entity_id: "{{ player_entity }}"
-      data:
-        command: artists
-        parameters:
-          - "0"
-          - "1"
-          - "search:{{ artist }}"
+        explicit_artist: "{{ (trigger.slots.artist | default('')) != '' }}"
+        full: >
+          {% set a = trigger.slots.album | trim | regex_replace('[.!?,]+$', '') %}
+          {% set r = trigger.slots.artist | default('') | trim | regex_replace('[.!?,]+$', '') %}
+          {{ a ~ (' by ' ~ r if r else '') }}
     - variables:
-        artist_id: "{{ state_attr(player_entity, 'query_result')['artists_loop'][0]['id'] }}"
-    - service: squeezebox.call_query
-      target:
-        entity_id: "{{ player_entity }}"
-      data:
-        command: albums
-        parameters:
-          - "0"
-          - "50"
-          - "search:{{ wanted }}"
-          - "artist_id:{{ artist_id }}"
-          - "tags:l"
-    - variables:
-        albums: "{{ state_attr(player_entity, 'query_result')['albums_loop'] | default([]) }}"
-    # Pick the closest title, not LMS's first substring hit ("Dark Side of
-    # the Moon" also matches "Dark Side of the Moon Bounce"). Rank: exact,
-    # starts with, contains, other; ties go to the shorter title. Titles are
-    # compared lowercase without a leading "the" or punctuation.
-    - variables:
-        best: >
-          {% set norm = wanted | lower | regex_replace('^the ', '') | regex_replace('[^a-z0-9]', '') %}
-          {% set ns = namespace(score=99, len=99999, id='', name='') %}
-          {% for a in albums %}
-            {% set t = a.album | lower | regex_replace('^the ', '') | regex_replace('[^a-z0-9]', '') %}
-            {% set s = 0 if t == norm else (1 if t.startswith(norm) else (2 if norm in t else 3)) %}
-            {% if s < ns.score or (s == ns.score and t | length < ns.len) %}
-              {% set ns.score = s %}{% set ns.len = t | length %}
-              {% set ns.id = a.id | string %}{% set ns.name = a.album %}
-            {% endif %}
-          {% endfor %}
-          {{ {'id': ns.id, 'album': ns.name} | tojson }}
+        title_part: >
+          {% set i = (full | lower).rfind(' by ') %}
+          {{ full[:i] if i > 0 else full }}
+        artist_part: >
+          {% set i = (full | lower).rfind(' by ') %}
+          {{ full[i + 4:] if i > 0 else '' }}
+        artist_id: ""
+        artist_name: ""
+        found: "{{ {'id': ''} }}"
+
+    # 1. Artist first
     - if:
         - condition: template
-          value_template: "{{ best.id == '' }}"
+          value_template: "{{ artist_part != '' }}"
       then:
-        - set_conversation_response: "I couldn't find an album called {{ wanted }} by {{ artist }}."
+        - service: squeezebox.call_query
+          target:
+            entity_id: "{{ player_entity }}"
+          data:
+            command: artists
+            parameters: ["0", "50", "search:{{ artist_part }}"]
+        - variables:
+            # Whole-word matches only, so "Stand by Me" doesn't pick "Meat Loaf"
+            artist_best: >
+              {% set c = (' ' ~ artist_part | lower | regex_replace('[^a-z0-9]+', ' ') ~ ' ')
+                         | regex_replace('^ the ', ' ') | regex_replace(' +', ' ') %}
+              {% set ns = namespace(score=99, len=99999, id='', name='') %}
+              {% for a in state_attr(player_entity, 'query_result')['artists_loop'] | default([]) %}
+                {% set t = (' ' ~ a.artist | lower | regex_replace('[^a-z0-9]+', ' ') ~ ' ')
+                           | regex_replace('^ the ', ' ') | regex_replace(' +', ' ') %}
+                {% set s = 0 if t == c else (1 if t.startswith(c) else (2 if c in t else 9)) %}
+                {% if s < 9 and (s < ns.score or (s == ns.score and t | length < ns.len)) %}
+                  {% set ns.score = s %}{% set ns.len = t | length %}
+                  {% set ns.id = a.id | string %}{% set ns.name = a.artist %}
+                {% endif %}
+              {% endfor %}
+              {{ {'id': ns.id, 'name': ns.name} | tojson }}
+        - variables:
+            artist_id: "{{ artist_best.id }}"
+            artist_name: "{{ artist_best.name }}"
+        - if:
+            - condition: template
+              value_template: "{{ artist_id != '' }}"
+          then:
+            - service: squeezebox.call_query
+              target:
+                entity_id: "{{ player_entity }}"
+              data:
+                command: albums
+                parameters: ["0", "50", "search:{{ title_part }}", "artist_id:{{ artist_id }}", "tags:la"]
+            - variables:
+                wanted: "{{ title_part }}"
+                max_score: 3
+            - variables: &pick_album
+                # In: wanted, max_score (0 exact .. 3 any), player_entity's query_result
+                # Out: found = {id, album, artist} ('' id when no acceptable match)
+                found: >
+                  {% set norm = wanted | lower | regex_replace('^the ', '') | regex_replace('[^a-z0-9]', '') %}
+                  {% set ns = namespace(score=99, len=99999, id='', name='', artist='') %}
+                  {% for a in state_attr(player_entity, 'query_result')['albums_loop'] | default([]) %}
+                    {% set t = a.album | lower | regex_replace('^the ', '') | regex_replace('[^a-z0-9]', '') %}
+                    {% set s = 0 if t == norm else (1 if t.startswith(norm) else (2 if norm in t else 3)) %}
+                    {% if s <= max_score | int and (s < ns.score or (s == ns.score and t | length < ns.len)) %}
+                      {% set ns.score = s %}{% set ns.len = t | length %}
+                      {% set ns.id = a.id | string %}{% set ns.name = a.album %}{% set ns.artist = a.artist | default('') %}
+                    {% endif %}
+                  {% endfor %}
+                  {{ {'id': ns.id, 'album': ns.name, 'artist': ns.artist} | tojson }}
+
+    # 2. Whole phrase as a title
+    - if:
+        - condition: template
+          value_template: "{{ found.id == '' }}"
+      then:
+        - service: squeezebox.call_query
+          target:
+            entity_id: "{{ player_entity }}"
+          data:
+            command: albums
+            parameters: ["0", "50", "search:{{ full }}", "tags:la"]
+        - variables:
+            wanted: "{{ full }}"
+            max_score: 2
+        - variables: *pick_album
+
+    # 3. Exact title by anyone (artist misheard or not in library)
+    - if:
+        - condition: template
+          value_template: "{{ found.id == '' and artist_part != '' }}"
+      then:
+        - service: squeezebox.call_query
+          target:
+            entity_id: "{{ player_entity }}"
+          data:
+            command: albums
+            parameters: ["0", "50", "search:{{ title_part }}", "tags:la"]
+        - variables:
+            wanted: "{{ title_part }}"
+            max_score: 0
+        - variables: *pick_album
+
+    - if:
+        - condition: template
+          value_template: "{{ found.id == '' }}"
+      then:
+        - set_conversation_response: >
+            {% if explicit_artist and artist_id == '' %}
+              I couldn't find an artist called {{ artist_part }}.
+            {% elif explicit_artist %}
+              I couldn't find an album called {{ title_part }} by {{ artist_name }}.
+            {% else %}
+              I couldn't find an album called {{ full }}.
+            {% endif %}
         - stop: "No matching album"
-    - variables:
-        album_id: "{{ best.id }}"
-        album_name: "{{ best.album }}"
     - service: squeezebox.call_method
       target:
         entity_id: "{{ player_entity }}"
@@ -138,8 +153,9 @@
         command: playlist
         parameters:
           - loadtracks
-          - "album.id={{ album_id }}"
-    - set_conversation_response: "Playing {{ album_name }} by {{ artist }}"
+          - "album.id={{ found.id }}"
+    - set_conversation_response: >
+        Playing {{ found.album }}{{ ' by ' ~ found.artist if found.artist else '' }}.
 
 # ##################################################
 # Voice: Show all albums by artist (no spoken list)
