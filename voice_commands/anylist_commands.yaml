@@ -31,10 +31,7 @@
           alexa: ["todo.alexa_shopping_list_2", "shopping list"]
           twain harte to do: ["todo.twain_harte_to_do_2", "Twain Harte to do list"]
           penzeys: ["todo.penzey_s_2", "Penzey's list"]
-          penzey: ["todo.penzey_s_2", "Penzey's list"]
-          penzies: ["todo.penzey_s_2", "Penzey's list"]
           pittsfield groceries: ["todo.pittsfield_groceries_2", "Pittsfield groceries list"]
-          pittsfield grocery: ["todo.pittsfield_groceries_2", "Pittsfield groceries list"]
           pittsfield: ["todo.pittsfield_groceries_2", "Pittsfield groceries list"]
           twain harte hardware: ["todo.twain_harte_hardware_2", "Twain Harte hardware list"]
           hardware: ["todo.hardware_2", "hardware list"]
@@ -44,12 +41,20 @@
         item: >
           {{ trigger.slots.item | trim | regex_replace('[.!?,]+$', '')
              | regex_replace('(?i)^(the|some|a|an) ', '') | capitalize }}
+    # Normalize the spoken name, folding speech-to-text mishearings:
+    # "Twayne Hart"/"Twin Heart"/"Twainheart" -> twain harte,
+    # "Penzies"/"Pansy's"/"Pennzey's" -> penzeys, "Pitts field" -> pittsfield,
+    # "grocery"/"grocery's" -> groceries. A trailing space is added so each
+    # pattern can match a whole word, then trimmed.
     - variables: &anylist_resolve
         key: >
-          {{ spoken_list | lower | replace('-', ' ') | regex_replace('[^a-z ]', '')
-             | regex_replace(' +', ' ') | trim
+          {{ (spoken_list | lower | replace('-', ' ') | regex_replace('[^a-z ]', '')
+              | regex_replace(' +', ' ') | trim ~ ' ')
              | regex_replace('^(tw[a-z]*?ne?|train) ?(harte|hart|hearts|heart|hard) ', 'twain harte ')
-             | replace('todo', 'to do') }}
+             | regex_replace('^p[ae]n+[sz](ey|ie|ee|e|i|y)s? ', 'penzeys ')
+             | regex_replace('^pit+s ?f[a-z]*ld ', 'pittsfield ')
+             | regex_replace(' grocer[a-z]* ', ' groceries ')
+             | replace('todo', 'to do') | trim }}
     - variables:
         entity: "{{ lists[key][0] if key in lists else '' }}"
         list_label: "{{ lists[key][1] if key in lists else '' }}"
