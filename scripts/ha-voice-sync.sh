@@ -67,8 +67,11 @@ for f in sorted(pathlib.Path(sys.argv[1]).glob("*.yaml")):
     if not isinstance(data, list):
         print(f"  {f.name}: top level must be a list of automations"); bad += 1; continue
     for a in data:
-        if not isinstance(a, dict) or "id" not in a:
-            print(f"  {f.name}: an entry has no 'id' (HA would treat it as a different automation each load)"); bad += 1
+        if not isinstance(a, dict):
+            print(f"  {f.name}: an entry is not a mapping"); bad += 1
+        elif "id" not in a:
+            print(f"  {f.name}: WARNING: '{a.get('alias', '?')}' has no 'id' "
+                  "(it runs, but can't be traced or edited in the HA UI)")
 sys.exit(1 if bad else 0)
 PY
 }
