@@ -102,7 +102,7 @@
         status: needs_action
       response_variable: result
     - variables:
-        names: "{{ result[entity]['items'] | map(attribute='summary') | map('trim') | list }}"
+        names: "{{ result[entity]['items'] | map(attribute='summary') | map('trim') | map('regex_replace', '[.]+$', '') | list }}"
     - set_conversation_response: >
         {% if names | count == 0 %}
           The {{ list_label }} is empty.
