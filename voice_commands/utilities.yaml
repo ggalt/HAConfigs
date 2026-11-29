@@ -2,7 +2,8 @@
 # Voice: Room-aware command
 # Reports room name and device info
 # ##################################################
-- alias: "Voice: Room-aware command"
+- id: "voice_room_aware_command"
+  alias: "Voice: Room-aware command"
   trigger:
     - platform: conversation
       command:
