@@ -1,0 +1,93 @@
+# ##################################################
+# Voice: Room lights on
+# Turns on all lights in a named room (Zooz ZEN72 dimmers)
+# ##################################################
+- id: "voice_room_lights_on"
+  alias: "Voice: Room lights on"
+  trigger:
+    - platform: conversation
+      command:
+        - "turn on bailey bedroom [dimmer|lights]"
+        - "turn on family room [dimmer|lights]"
+        - "turn on guest bedroom [dimmer|lights]"
+        - "turn on guest room [dimmer|lights]"
+        - "turn on ian bedroom [dimmer|lights]"
+        - "turn on sunroom [dimmer|lights]"
+        - "turn on master bedroom [dimmer|lights]"
+  action:
+    - variables:
+        room: >
+          {% set s = trigger.sentence | lower %}
+          {% if 'bailey bedroom' in s %}Bailey Bedroom
+          {% elif 'family room' in s %}Family Room
+          {% elif 'guest' in s %}Guest Bedroom
+          {% elif 'ian bedroom' in s %}Ian Bedroom
+          {% elif 'sunroom' in s %}Sunroom
+          {% elif 'master bedroom' in s %}Master Bedroom
+          {% endif %}
+    - service: light.turn_on
+      target:
+        area_id: "{{ area_id(room) }}"
+    - set_conversation_response: "Turning on the {{ room }} lights."
+
+# ##################################################
+# Voice: Room lights off
+# Turns off all lights in a named room (Zooz ZEN72 dimmers)
+# ##################################################
+- id: "voice_room_lights_off"
+  alias: "Voice: Room lights off"
+  trigger:
+    - platform: conversation
+      command:
+        - "turn off bailey bedroom [dimmer|lights]"
+        - "turn off family room [dimmer|lights]"
+        - "turn off guest bedroom [dimmer|lights]"
+        - "turn off guest room [dimmer|lights]"
+        - "turn off ian bedroom [dimmer|lights]"
+        - "turn off sunroom [dimmer|lights]"
+        - "turn off master bedroom [dimmer|lights]"
+  action:
+    - variables:
+        room: >
+          {% set s = trigger.sentence | lower %}
+          {% if 'bailey bedroom' in s %}Bailey Bedroom
+          {% elif 'family room' in s %}Family Room
+          {% elif 'guest' in s %}Guest Bedroom
+          {% elif 'ian bedroom' in s %}Ian Bedroom
+          {% elif 'sunroom' in s %}Sunroom
+          {% elif 'master bedroom' in s %}Master Bedroom
+          {% endif %}
+    - service: light.turn_off
+      target:
+        area_id: "{{ area_id(room) }}"
+    - set_conversation_response: "Turning off the {{ room }} lights."
+
+# ##################################################
+# Voice: Office lights on
+# Turns on the office lights
+# ##################################################
+- id: "voice_office_lights_on"
+  alias: "Voice: Office lights on"
+  trigger:
+    - platform: conversation
+      command:
+        - "office lights on"
+        - "turn on office lights"
+  action:
+    - service: script.turn_on_office_lights
+    - set_conversation_response: "Turning on office lights."
+
+# ##################################################
+# Voice: Office lights off
+# Turns off the office lights
+# ##################################################
+- id: "voice_office_lights_off"
+  alias: "Voice: Office lights off"
+  trigger:
+    - platform: conversation
+      command:
+        - "office lights off"
+        - "turn off office lights"
+  action:
+    - service: script.turn_off_office_lights
+    - set_conversation_response: "Turning off office lights."

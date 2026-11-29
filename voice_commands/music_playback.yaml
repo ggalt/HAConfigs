@@ -233,3 +233,36 @@
           - muting
     - set_conversation_response: >
         {% if is_muted %}Unmuted{% else %}Muted{% endif %}
+
+# ##################################################
+# Voice: Current song
+# States the title, artist, and album of the currently playing song
+# ##################################################
+- id: "voice_music_current_song"
+  alias: "Voice: Current song"
+  trigger:
+    - platform: conversation
+      command:
+        - "what is [the] current (song|album|artist)"
+        - "what song is this"
+        - "what is playing"
+        - "what's playing"
+  variables:
+    device_name: "{{ device_attr(trigger.device_id, 'name') | lower | replace(' ', '_') | replace('-', '_') }}"
+    player_entity: "{{ states('sensor.' ~ device_name ~ '_player_entity') }}"
+    song: "{{ state_attr(player_entity, 'media_title') }}"
+    artist: "{{ state_attr(player_entity, 'media_artist') }}"
+    album: "{{ state_attr(player_entity, 'media_album_name') }}"
+  action:
+    - service: select.select_option
+      target:
+        entity_id: select.office_waveshare_esp32_p4_touch_lcd_7b_display_page
+      data:
+        option: "Music"
+    - if:
+        - condition: template
+          value_template: "{{ song not in [none, 'none', ''] }}"
+      then:
+        - set_conversation_response: "This is {{ song }} by {{ artist }} from the album {{ album }}"
+      else:
+        - set_conversation_response: "Nothing is currently playing"

@@ -87,6 +87,73 @@
     - set_conversation_response: "Playing {{ album_name }} by {{ trigger.slots.artist }}"
 
 # ##################################################
+# Voice: Show all albums by artist (no spoken list)
+# Lists albums for a given artist, numbered for follow-up selection,
+# but does NOT speak the first 5 album names
+# ##################################################
+- id: "voice_show_all_albums"
+  alias: "Voice: Show all albums by artist"
+  trigger:
+    - platform: conversation
+      command:
+        - "show [all] [the] albums by {artist}"
+        - "show me [all] [the] albums by {artist}"
+  variables:
+    device_name: "{{ device_attr(trigger.device_id, 'name') | lower | replace(' ', '_') | replace('-', '_') }}"
+    player_entity: "{{ states('sensor.' ~ device_name ~ '_player_entity') }}"
+  action:
+    - service: squeezebox.call_query
+      target:
+        entity_id: "{{ player_entity }}"
+      data:
+        command: albums
+        parameters:
+          - "0"
+          - "50"
+          - "search:{{ trigger.slots.artist | trim }}"
+          - "tags:l"
+          - "sort:album"
+    - service: input_text.set_value
+      target:
+        entity_id: input_text.last_music_search_artist
+      data:
+        value: "{{ trigger.slots.artist }}"
+    - variables:
+        all_albums: "{{ state_attr(player_entity, 'query_result')['albums_loop'] | default([]) }}"
+        total: "{{ all_albums | count }}"
+        numbered_notification: >
+          {% set ns = namespace(result='') %}
+          {% for album in all_albums %}
+            {% set ns.result = ns.result ~ loop.index ~ '. ' ~ album.album ~ '\n' %}
+          {% endfor %}
+          {{ ns.result }}
+        stored_ids: "{{ all_albums | map(attribute='id') | list | join(',') }}"
+    - service: input_text.set_value
+      target:
+        entity_id: input_text.last_album_search_ids
+      data:
+        value: "{{ stored_ids }}"
+    - service: persistent_notification.create
+      data:
+        title: "Albums by {{ trigger.slots.artist }}"
+        message: "{{ numbered_notification }}"
+    # Trigger the on-screen album search popup on the ESP32
+    - service: input_text.set_value
+      target:
+        entity_id: input_text.album_search_trigger
+      data:
+        value: "{{ trigger.slots.artist }}"
+    # Switch display to music page so the popup is visible
+    - service: select.select_option
+      target:
+        entity_id: "select.{{ device_name }}_display_page"
+      data:
+        option: "Music"
+    - set_conversation_response: >
+        I found {{ total }} albums by {{ trigger.slots.artist }}.
+        They are listed on the screen. Tap an album to play it, or say "play number" followed by the one you want.
+
+# ##################################################
 # Voice: List albums by artist
 # Lists albums for a given artist, numbered for follow-up selection
 # ##################################################
