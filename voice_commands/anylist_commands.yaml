@@ -1,0 +1,103 @@
+# ##################################################
+# AnyList shopping list voice commands
+# The list is the built-in AnyList integration's to-do entity
+# todo.alexa_shopping_list_2 ("Alexa Shopping List"). AnyList's
+# "checked" state is the to-do status "completed".
+# ##################################################
+
+# ##################################################
+# Voice: Add to shopping list
+# "add milk to my shopping list" / "put eggs on the list"
+# ##################################################
+- id: "voice_anylist_add_item"
+  alias: "Voice: Add to shopping list"
+  trigger:
+    - platform: conversation
+      command:
+        - "add {item} to (the|my) [shopping] list"
+        - "put {item} on (the|my) [shopping] list"
+  action:
+    - variables:
+        item: >
+          {{ trigger.slots.item | trim | regex_replace('[.!?,]+$', '')
+             | regex_replace('(?i)^(the|some|a|an) ', '') | capitalize }}
+    - service: todo.add_item
+      target:
+        entity_id: todo.alexa_shopping_list_2
+      data:
+        item: "{{ item }}"
+    - set_conversation_response: "Added {{ item | lower }} to the shopping list."
+
+# ##################################################
+# Voice: Read shopping list
+# Reads the unchecked items on the list
+# ##################################################
+- id: "voice_anylist_read_list"
+  alias: "Voice: Read shopping list"
+  trigger:
+    - platform: conversation
+      command:
+        - "what's on (the|my) [shopping] list"
+        - "what is on (the|my) [shopping] list"
+        - "read (the|my) [shopping] list"
+  action:
+    - service: todo.get_items
+      target:
+        entity_id: todo.alexa_shopping_list_2
+      data:
+        status: needs_action
+      response_variable: result
+    - variables:
+        names: "{{ result['todo.alexa_shopping_list_2']['items'] | map(attribute='summary') | list }}"
+    - set_conversation_response: >
+        {% if names | count == 0 %}
+          The shopping list is empty.
+        {% elif names | count == 1 %}
+          The shopping list has one item: {{ names[0] }}.
+        {% else %}
+          The shopping list has {{ names | count }} items: {{ names[:-1] | join(', ') }}, and {{ names[-1] }}.
+        {% endif %}
+
+# ##################################################
+# Voice: Check off shopping list item
+# Matches the item regardless of case and checks it off in AnyList
+# ##################################################
+- id: "voice_anylist_check_off_item"
+  alias: "Voice: Check off shopping list item"
+  trigger:
+    - platform: conversation
+      command:
+        - "(remove|delete) {item} from (the|my) [shopping] list"
+        - "(check|cross|take) {item} off (the|my) [shopping] list"
+        - "(check|cross) off {item} (from|on) (the|my) [shopping] list"
+  action:
+    - variables:
+        item: >
+          {{ trigger.slots.item | trim | regex_replace('[.!?,]+$', '')
+             | regex_replace('(?i)^(the|some|a|an) ', '') }}
+    - service: todo.get_items
+      target:
+        entity_id: todo.alexa_shopping_list_2
+      data:
+        status: needs_action
+      response_variable: result
+    - variables:
+        match: >
+          {% set ns = namespace(m='') %}
+          {% for i in result['todo.alexa_shopping_list_2']['items'] %}
+            {% if i.summary | lower | trim == item | lower %}{% set ns.m = i.summary %}{% endif %}
+          {% endfor %}
+          {{ ns.m }}
+    - if:
+        - condition: template
+          value_template: "{{ match | length > 0 }}"
+      then:
+        - service: todo.update_item
+          target:
+            entity_id: todo.alexa_shopping_list_2
+          data:
+            item: "{{ match }}"
+            status: completed
+        - set_conversation_response: "Checked {{ item | lower }} off the shopping list."
+      else:
+        - set_conversation_response: "I couldn't find {{ item | lower }} on the shopping list."
