@@ -165,10 +165,14 @@ cmd_push() {
     git -C "$REPO" cat-file -e "$deployed^{commit}" 2>/dev/null \
       || die "server says it has commit $deployed, which isn't in this repo. Did you fetch?"
     export_commit "$deployed" "$TMP/base"
-  elif [[ -z "$(ls -A "$TMP/remote")" ]]; then
-    mkdir -p "$TMP/base"            # first push into an empty or missing folder
   else
-    cp -a "$TMP/head" "$TMP/base"   # first push: only safe if server already matches HEAD
+    # First push: safe if every file already on the server is in HEAD, unchanged.
+    # base = HEAD's copies of just the files the server has.
+    mkdir -p "$TMP/base"
+    (cd "$TMP/remote" && find . -type f ! -name "$MARKER") | while read -r f; do
+      [[ -f "$TMP/head/$f" ]] || continue
+      mkdir -p "$TMP/base/$(dirname "$f")"; cp -a "$TMP/head/$f" "$TMP/base/$f"
+    done
   fi
   if ! same_tree "$TMP/base" "$TMP/remote" && [[ "$force" != "--force" ]]; then
     echo "The server's $LOCAL_SUBDIR files changed since the last push (${deployed:-never pushed}):" >&2
@@ -176,8 +180,9 @@ cmd_push() {
     die "refusing to overwrite. Run 'pull --apply' and commit, or 'push --force' to discard them."
   fi
 
-  if same_tree "$TMP/head" "$TMP/remote" && [[ "$deployed" == "$head" ]]; then
-    info "[$LOCAL_SUBDIR] Server already has $head. Nothing to do."; return
+  if same_tree "$TMP/head" "$TMP/remote"; then
+    [[ "$deployed" == "$head" ]] || ssh "$SSH_HOST" "echo '$head' > '$REMOTE_DIR/$MARKER'"
+    info "[$LOCAL_SUBDIR] Server already has these files ($head). Nothing to deploy."; return
   fi
 
   info "[$LOCAL_SUBDIR] Changes being deployed (- server, + HEAD $head):"
