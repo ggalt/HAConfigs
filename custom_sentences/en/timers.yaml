@@ -1,0 +1,46 @@
+# Custom sentences for Assist (deployed to /root/config/custom_sentences/en/).
+#
+# Lists every timer on the device that asked. HA's built-in "timer status"
+# only reports the timer that finishes first, so these sentences reuse the
+# built-in HassTimerStatus intent (which looks up the speaking device's
+# timers) with a response that names them all.
+language: en
+intents:
+  HassTimerStatus:
+    data:
+      - sentences:
+          - "(list|name|read|tell me) [all] [of] [the|my] timers"
+          - "(what|which) timers (do I have|have I set|have I got|are there) [(running|set|going|active)]"
+          - "(what|which) timers are (running|set|going|active|on)"
+          - "(do I have|are there) any timers [(running|set|going|active|on)]"
+          - "how many timers (do I have|are there|are (running|set|going|active|on))"
+          - "[what's|what is] [the] status of [all] [the|my] timers"
+          - "timers status"
+        response: list_timers
+
+responses:
+  intents:
+    HassTimerStatus:
+      list_timers: |
+        {%- macro duration(h, m, s, unit_only=false) -%}
+          {%- set parts = [] -%}
+          {%- if h > 0 %}{% set parts = parts + [h ~ ' hour' ~ ('' if h == 1 or unit_only else 's')] %}{% endif -%}
+          {%- if m > 0 %}{% set parts = parts + [m ~ ' minute' ~ ('' if m == 1 or unit_only else 's')] %}{% endif -%}
+          {%- if s > 0 %}{% set parts = parts + [s ~ ' second' ~ ('' if s == 1 or unit_only else 's')] %}{% endif -%}
+          {{ parts | join(' and ') }}
+        {%- endmacro -%}
+        {%- set timers = slots.timers | sort(attribute='total_seconds_left') -%}
+        {%- set n = timers | length -%}
+        {%- if n == 0 -%}
+          You have no timers.
+        {%- else -%}
+          You have {{ 'one timer' if n == 1 else n ~ ' timers' }}.
+          {%- for t in timers %}
+            {%- if t.name %}{% set label = t.name ~ ' timer' %}
+            {%- elif t.area %}{% set label = t.area ~ ' timer' %}
+            {%- else %}{% set label = duration(t.start_hours, t.start_minutes, t.start_seconds, true) ~ ' timer' %}
+            {%- endif %}
+            {%- set left = duration(t.rounded_hours_left, t.rounded_minutes_left, t.rounded_seconds_left) or 'less than a second' %}
+            {% if t.is_active %}The {{ label }} has {{ left }} left.{% else %}The {{ label }} is paused with {{ left }} left.{% endif %}
+          {%- endfor %}
+        {%- endif %}
