@@ -1,0 +1,24 @@
+language: "en"
+intents:
+  SetMovieMode:
+    data:
+      - sentences:
+          - "start movie mode"
+          - "it's movie time"
+          - "(set|start|activate) [the] movie mode"
+  # PlayAlbum:
+  #   data:
+  #     - sentences:
+  #         - "play [the] album {album}"
+  #         - "put on [the] album {album}"
+  #         - "play {album} by {artist}"
+
+  # ListAlbums:
+  #   data:
+  #     - sentences:
+  #         - "list the albums by {artist}"
+# lists:
+#   artist:
+#     wildcard: true
+#   album:
+#     wildcard: true
