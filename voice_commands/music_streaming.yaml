@@ -1,6 +1,13 @@
+# Radio and streaming services for the speaking device's music target
+# (see custom_templates/music.jinja). Pandora (Pyrrha plugin) and the
+# streaming test exist only in Lyrion; on a Music Assistant device they
+# say so instead.
+
 # ##################################################
 # Voice: Play radio
-# Plays radio station from LMS favorites
+# lms: plays a station from LMS favorites.
+# ma: searches Music Assistant's radio providers (TuneIn) and plays the
+#     closest name (exact > starts with > contains > anything found).
 # ##################################################
 - id: "voice_play_radio"
   alias: "Voice: Play radio"
@@ -10,14 +17,48 @@
         - "play {station} radio"
         - "tune in to {station}"
   variables:
-    device_name: "{{ device_attr(trigger.device_id, 'name') | lower | replace(' ', '_') | replace('-', '_') }}"
-    player_entity: "{{ states('sensor.' ~ device_name ~ '_player_entity') }}"
+    music: "{% from 'music.jinja' import music_target %}{{ music_target(trigger.device_id) }}"
+    player_entity: "{{ music.player }}"
   action:
-    - service: select.select_option
-      target:
-        entity_id: select.office_waveshare_esp32_p4_touch_lcd_7b_display_page
-      data:
-        option: "Music"
+    - &need_player
+      if: "{{ music.error != '' }}"
+      then:
+        - set_conversation_response: "{{ music.error }}"
+        - stop: "No music player"
+    - &show_music_page
+      if: "{{ music.display != '' }}"
+      then:
+        - service: select.select_option
+          target:
+            entity_id: "{{ music.display }}"
+          data:
+            option: "Music"
+    - if: "{{ music.backend == 'ma' }}"
+      then:
+        - service: music_assistant.search
+          data:
+            config_entry_id: "{{ music.config_entry }}"
+            name: "{{ trigger.slots.station | trim }}"
+            media_type: [radio]
+            limit: 10
+          response_variable: resp
+        - variables:
+            best: >-
+              {% from 'music.jinja' import pick_album %}
+              {{ pick_album(resp.radio | default([]), trigger.slots.station | trim, 3) }}
+        - if: "{{ best.id != '' }}"
+          then:
+            - service: music_assistant.play_media
+              target:
+                entity_id: "{{ player_entity }}"
+              data:
+                media_id: "{{ best.id }}"
+                media_type: radio
+                enqueue: replace
+            - set_conversation_response: "Playing {{ best.album }}"
+          else:
+            - set_conversation_response: "Sorry, I couldn't find a radio station called {{ trigger.slots.station }}."
+        - stop: "Done (Music Assistant)"
     - service: squeezebox.call_query
       target:
         entity_id: "{{ player_entity }}"
@@ -51,7 +92,7 @@
 
 # ##################################################
 # Voice: Play Pandora
-# Plays Pandora station via Pyrrha plugin
+# Plays Pandora station via Pyrrha plugin (Lyrion only)
 # ##################################################
 - id: "voice_play_pandora"
   alias: "Voice: Play Pandora"
@@ -62,14 +103,15 @@
         - "play {station} radio from Pandora"
         - "play Pandora {station}"
   variables:
-    device_name: "{{ device_attr(trigger.device_id, 'name') | lower | replace(' ', '_') | replace('-', '_') }}"
-    player_entity: "{{ states('sensor.' ~ device_name ~ '_player_entity') }}"
+    music: "{% from 'music.jinja' import music_target %}{{ music_target(trigger.device_id) }}"
+    player_entity: "{{ music.player }}"
   action:
-    - service: select.select_option
-      target:
-        entity_id: select.office_waveshare_esp32_p4_touch_lcd_7b_display_page
-      data:
-        option: "Music"
+    - *need_player
+    - if: "{{ music.backend != 'lms' }}"
+      then:
+        - set_conversation_response: "Sorry, Pandora isn't available on this speaker."
+        - stop: "Pandora needs Lyrion"
+    - *show_music_page
     - service: squeezebox.call_query
       target:
         entity_id: "{{ player_entity }}"
@@ -133,7 +175,7 @@
 
 # ##################################################
 # Voice: Streaming test
-# Debug tool for streaming service queries
+# Debug tool for LMS streaming service queries (Lyrion only)
 # ##################################################
 - id: "voice_streaming_test"
   alias: "Voice: Streaming test"
@@ -142,14 +184,15 @@
       command:
         - "test streaming {service}"
   variables:
-    device_name: "{{ device_attr(trigger.device_id, 'name') | lower | replace(' ', '_') | replace('-', '_') }}"
-    player_entity: "{{ states('sensor.' ~ device_name ~ '_player_entity') }}"
+    music: "{% from 'music.jinja' import music_target %}{{ music_target(trigger.device_id) }}"
+    player_entity: "{{ music.player }}"
   action:
-    - service: select.select_option
-      target:
-        entity_id: select.office_waveshare_esp32_p4_touch_lcd_7b_display_page
-      data:
-        option: "Music"
+    - *need_player
+    - if: "{{ music.backend != 'lms' }}"
+      then:
+        - set_conversation_response: "The streaming test only works on Lyrion players."
+        - stop: "Needs Lyrion"
+    - *show_music_page
     - service: squeezebox.call_query
       target:
         entity_id: "{{ player_entity }}"

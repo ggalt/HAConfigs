@@ -1,0 +1,127 @@
+{#- ##################################################################
+    Shared macros for the music voice commands (voice_commands/music_*.yaml).
+    Deployed to /config/custom_templates/ and used as
+      {% from 'music.jinja' import music_target %}
+
+    Every macro returns JSON (HA turns it back into a dict/list). Values are
+    strings or numbers only: a JSON true/false/null would make HA leave the
+    result as a plain string.
+    ################################################################## -#}
+
+{#- ------------------------------------------------------------------
+    music_target(device_id): where music for this voice device goes.
+      backend       'lms' (Lyrion: squeezebox.* actions, Pandora, LMS ids)
+                    'ma'  (Music Assistant: music_assistant.* + media_player.*)
+      player        media_player entity
+      player_name   its friendly name
+      display       the device's "display page" select ('' = no screen)
+      config_entry  Music Assistant config entry ('' for lms)
+      error         '' or a sentence to speak when there is no usable player
+
+    MUSIC DEVICES: one row per voice device, keyed by its HA device name
+    lowercased with spaces and hyphens as underscores. For lms, the player
+    comes from 'player_sensor' when it names a media_player, else 'player'.
+    A device not listed here still works if it publishes
+    sensor.<name>_player_entity (it is then treated as lms).
+    ------------------------------------------------------------------ -#}
+{%- macro music_target(device_id) -%}
+  {%- set devices = {
+      'waveshare_esp32_p4_touch_lcd_7b': {
+          'backend': 'lms',
+          'player_sensor': 'sensor.waveshare_esp32_p4_touch_lcd_7b_player_entity',
+          'player': 'media_player.picoreplayer_5',
+          'display': 'select.office_waveshare_esp32_p4_touch_lcd_7b_display_page'},
+      'kitchen_echo': {
+          'backend': 'ma',
+          'player': 'media_player.kitchen_echo_2'},
+  } -%}
+  {%- set name = (device_attr(device_id, 'name') or '') | lower | replace(' ', '_') | replace('-', '_') -%}
+  {%- set fallback_sensor = 'sensor.' ~ name ~ '_player_entity' -%}
+  {%- set d = devices.get(name) or ({'backend': 'lms', 'player_sensor': fallback_sensor}
+                                     if states(fallback_sensor).startswith('media_player.') else {}) -%}
+  {%- set from_sensor = states(d.get('player_sensor', '')) -%}
+  {%- set player = from_sensor if from_sensor.startswith('media_player.') else d.get('player', '') -%}
+  {%- set player_name = state_attr(player, 'friendly_name') or player if player else '' -%}
+  {%- set error = "Music isn't set up for this device." if not player
+             else ("The " ~ player_name ~ " player isn't available right now."
+                   if states(player) in ['unavailable', 'unknown'] else '') -%}
+  {{- {'backend': d.get('backend', ''), 'player': player, 'player_name': player_name,
+       'display': d.get('display', ''),
+       'config_entry': (config_entry_id(player) or '') if d.get('backend') == 'ma' and player else '',
+       'error': error} | tojson -}}
+{%- endmacro -%}
+
+{#- ------------------------------------------------------------------
+    Search results come in two shapes:
+      LMS: {id, album, artist}            / artists: {id, artist}
+      MA:  {uri, name, artists: [{name}]} / artists: {uri, name}
+    The macros below read either.
+    ------------------------------------------------------------------ -#}
+{%- macro _title(x) -%}{{ x | lower | regex_replace('^the ', '') | regex_replace('[^a-z0-9]', '') }}{%- endmacro -%}
+{%- macro _words(x) -%}{{ (' ' ~ x | lower | regex_replace('[^a-z0-9]+', ' ') ~ ' ') | regex_replace('^ the ', ' ') | regex_replace(' +', ' ') }}{%- endmacro -%}
+{%- macro _album_artist(a) -%}{{ a.artist if a.artist is defined else (a.artists | default([]) | map(attribute='name') | join(', ')) }}{%- endmacro -%}
+
+{#- Does album a have an artist whose name contains every word of `artist`
+    (whole words, so "Seger" matches "Bob Seger & The Silver Bullet Band")? -#}
+{%- macro _by_artist(a, artist) -%}
+  {%- set w = _words(artist) -%}
+  {%- set names = [a.artist] if a.artist is defined else (a.artists | default([]) | map(attribute='name') | list) -%}
+  {%- set ns = namespace(hit='') -%}
+  {%- for n in names if n is string and w in _words(n) -%}{%- set ns.hit = 'yes' -%}{%- endfor -%}
+  {{- ns.hit -}}
+{%- endmacro -%}
+
+{#- pick_artist(candidates, wanted) -> {id, name}; id '' when none matches.
+    Whole-word matches only (so "Stand by Me" doesn't pick "Meat Loaf");
+    exact > starts with > contains, ties to the shortest name. -#}
+{%- macro pick_artist(candidates, wanted) -%}
+  {%- set c = _words(wanted) -%}
+  {%- set ns = namespace(score=99, len=99999, id='', name='') -%}
+  {%- for a in candidates | default([], true) -%}
+    {%- set n = a.artist if a.artist is defined else a.name -%}
+    {%- set t = _words(n) -%}
+    {%- set s = 0 if t == c else (1 if t.startswith(c) else (2 if c in t else 9)) -%}
+    {%- if s < 9 and (s < ns.score or (s == ns.score and t | length < ns.len)) -%}
+      {%- set ns.score = s -%}{%- set ns.len = t | length -%}
+      {%- set ns.id = (a.id if a.id is defined else a.uri) | string -%}{%- set ns.name = n -%}
+    {%- endif -%}
+  {%- endfor -%}
+  {{- {'id': ns.id, 'name': ns.name} | tojson -}}
+{%- endmacro -%}
+
+{#- pick_album(candidates, wanted, max_score, artist='') -> {id, album, artist}
+    Rank on titles lowercased without punctuation or a leading "the":
+    0 exact, 1 starts with, 2 contains, 3 anything; accept <= max_score;
+    ties to the shortest title. Never just the first hit (search is
+    substring-based: "Dark Side of the Moon" also finds "...Moon Bounce").
+    artist: keep only albums by that artist (MA; LMS filters by artist_id). -#}
+{%- macro pick_album(candidates, wanted, max_score, artist='') -%}
+  {%- set norm = _title(wanted) -%}
+  {%- set ns = namespace(score=99, len=99999, id='', name='', artist='') -%}
+  {%- for a in candidates | default([], true) -%}
+    {%- if not artist or _by_artist(a, artist) -%}
+      {%- set n = a.album if a.album is defined else a.name -%}
+      {%- set t = _title(n) -%}
+      {%- set s = 0 if t == norm else (1 if t.startswith(norm) else (2 if norm in t else 3)) -%}
+      {%- if s <= max_score | int and (s < ns.score or (s == ns.score and t | length < ns.len)) -%}
+        {%- set ns.score = s -%}{%- set ns.len = t | length -%}
+        {%- set ns.id = (a.id if a.id is defined else a.uri) | string -%}
+        {%- set ns.name = n -%}{%- set ns.artist = _album_artist(a) -%}
+      {%- endif -%}
+    {%- endif -%}
+  {%- endfor -%}
+  {{- {'id': ns.id, 'album': ns.name, 'artist': ns.artist} | tojson -}}
+{%- endmacro -%}
+
+{#- albums_by(candidates, artist) -> [{id, album}] sorted by title: the MA
+    albums whose artist contains the spoken artist name. id is the number of
+    library://album/<id>, to keep input_text.last_album_search_ids short. -#}
+{%- macro albums_by(candidates, artist) -%}
+  {%- set ns = namespace(l=[]) -%}
+  {%- for a in candidates | default([], true) -%}
+    {%- if (a.uri | default('')).startswith('library://album/') and _by_artist(a, artist) -%}
+      {%- set ns.l = ns.l + [{'id': a.uri.split('/')[-1], 'album': a.name}] -%}
+    {%- endif -%}
+  {%- endfor -%}
+  {{- ns.l | sort(attribute='album') | tojson -}}
+{%- endmacro -%}

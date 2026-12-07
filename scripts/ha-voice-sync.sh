@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Sync voice_commands/ and custom_sentences/ (git = source of truth) with Home Assistant.
+# Sync custom_templates/, voice_commands/ and custom_sentences/ (git = source of truth)
+# with Home Assistant.
 #
 #   scripts/ha-voice-sync.sh status          what's deployed vs. HEAD, and any drift
 #   scripts/ha-voice-sync.sh pull            show how the server differs from local files
@@ -8,8 +9,9 @@
 #
 # push deploys the *committed* HEAD version (never uncommitted edits), refuses if the
 # server was edited since the last push (unless --force), backs up the server copy,
-# runs `ha core check` (rolling back on failure), then reloads automations or
-# conversation sentences. Each folder is synced on its own, with its own marker.
+# runs `ha core check` (rolling back on failure), then reloads custom templates,
+# automations or conversation sentences. Each folder is synced on its own, with its
+# own marker; custom_templates/ goes first because the automations import it.
 #
 # Requirements: `Host ha` in ~/.ssh/config with key access to the Terminal & SSH add-on.
 # Optional: a long-lived HA access token in ~/.config/ha-voice-sync/token (chmod 600)
@@ -21,7 +23,7 @@ HA_URL="${HA_URL:-http://homeassistant.local:8123}"
 TOKEN_FILE="${HA_TOKEN_FILE:-$HOME/.config/ha-voice-sync/token}"
 KEEP_BACKUPS=10
 MARKER=".deployed-commit"     # inside REMOTE_DIR; HA only loads *.yaml
-SETS=(voice_commands custom_sentences)
+SETS=(custom_templates voice_commands custom_sentences)
 
 REPO="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 TMP_ROOT="$(mktemp -d)"
@@ -35,6 +37,10 @@ use_set() {        # select the folder the functions below work on
   LOCAL_DIR="$REPO/$LOCAL_SUBDIR"
   TMP="$TMP_ROOT/$1"; mkdir -p "$TMP"
   case "$1" in
+    custom_templates)      # Jinja macros shared by the automations ({% from 'x.jinja' import ... %})
+      REMOTE_DIR="/root/config/custom_templates"
+      REMOTE_BACKUPS="/root/config/custom_templates_backups"
+      KIND=templates; RELOAD=homeassistant/reload_custom_templates; RELOAD_HINT="Actions > homeassistant.reload_custom_templates" ;;
     voice_commands)        # HA automations (conversation triggers)
       REMOTE_DIR="/root/config/automations/voice_commands"
       # Backups must live OUTSIDE automations/: !include_dir_merge_list is recursive
@@ -70,13 +76,24 @@ export_commit() {  # $1 = commit, $2 = destination dir (gets the files of $LOCAL
 
 same_tree() { diff -rq -x "$MARKER" "$1" "$2" >/dev/null; }
 
-validate() {       # $1 = dir of yaml files; each must parse and have the shape of $KIND
+validate() {       # $1 = dir of files; each must parse and have the shape of $KIND
   python3 - "$1" "$KIND" <<'PY'
 import sys, pathlib, yaml
 class L(yaml.SafeLoader): pass   # safe: still refuses !!python/* tags
 L.add_multi_constructor("!", lambda l, s, n: None)   # tolerate HA tags (!input, !secret...)
 bad = 0
 root, kind = pathlib.Path(sys.argv[1]), sys.argv[2]
+if kind == "templates":   # syntax only: HA's own filters/functions aren't known here
+    import jinja2
+    for f in sorted(root.rglob("*")):
+        if not f.is_file(): continue
+        if f.suffix != ".jinja":
+            print(f"  {f.relative_to(root)}: HA only loads *.jinja from custom_templates/"); bad += 1; continue
+        try:
+            jinja2.Environment(extensions=["jinja2.ext.loopcontrols"]).parse(f.read_text())
+        except jinja2.TemplateSyntaxError as e:
+            print(f"  {f.relative_to(root)}:{e.lineno}: {e.message}"); bad += 1
+    sys.exit(1 if bad else 0)
 for f in sorted(root.rglob("*.yaml")):
     name = f.relative_to(root)
     try:

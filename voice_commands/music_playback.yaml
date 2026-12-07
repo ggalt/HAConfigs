@@ -1,3 +1,9 @@
+# Playback controls for the speaking device's music target (see
+# custom_templates/music.jinja). Transport uses media_player.* actions,
+# which work on both backends; volume and mute use LMS's mixer on "lms"
+# and media_player.* on "ma". On a device with a screen, each command
+# also switches it to the Music page.
+
 # ##################################################
 # Voice: Music skip
 # Skips to next track
@@ -10,14 +16,22 @@
         - "skip [the] [current] [track]"
         - "next [track] [please]"
   variables:
-    device_name: "{{ device_attr(trigger.device_id, 'name') | lower | replace(' ', '_') | replace('-', '_') }}"
-    player_entity: "{{ states('sensor.' ~ device_name ~ '_player_entity') }}"
+    music: "{% from 'music.jinja' import music_target %}{{ music_target(trigger.device_id) }}"
+    player_entity: "{{ music.player }}"
   action:
-    - service: select.select_option
-      target:
-        entity_id: select.office_waveshare_esp32_p4_touch_lcd_7b_display_page
-      data:
-        option: "Music"
+    - &need_player
+      if: "{{ music.error != '' }}"
+      then:
+        - set_conversation_response: "{{ music.error }}"
+        - stop: "No music player"
+    - &show_music_page
+      if: "{{ music.display != '' }}"
+      then:
+        - service: select.select_option
+          target:
+            entity_id: "{{ music.display }}"
+          data:
+            option: "Music"
     - service: media_player.media_next_track
       target:
         entity_id: "{{ player_entity }}"
@@ -35,14 +49,11 @@
         - "pause [the] [music]"
         - "pause [please]"
   variables:
-    device_name: "{{ device_attr(trigger.device_id, 'name') | lower | replace(' ', '_') | replace('-', '_') }}"
-    player_entity: "{{ states('sensor.' ~ device_name ~ '_player_entity') }}"
+    music: "{% from 'music.jinja' import music_target %}{{ music_target(trigger.device_id) }}"
+    player_entity: "{{ music.player }}"
   action:
-    - service: select.select_option
-      target:
-        entity_id: select.office_waveshare_esp32_p4_touch_lcd_7b_display_page
-      data:
-        option: "Music"
+    - *need_player
+    - *show_music_page
     - service: media_player.media_pause
       target:
         entity_id: "{{ player_entity }}"
@@ -60,14 +71,11 @@
         - "stop [the] [music]"
         - "stop [please]"
   variables:
-    device_name: "{{ device_attr(trigger.device_id, 'name') | lower | replace(' ', '_') | replace('-', '_') }}"
-    player_entity: "{{ states('sensor.' ~ device_name ~ '_player_entity') }}"
+    music: "{% from 'music.jinja' import music_target %}{{ music_target(trigger.device_id) }}"
+    player_entity: "{{ music.player }}"
   action:
-    - service: select.select_option
-      target:
-        entity_id: select.office_waveshare_esp32_p4_touch_lcd_7b_display_page
-      data:
-        option: "Music"
+    - *need_player
+    - *show_music_page
     - service: media_player.media_stop
       target:
         entity_id: "{{ player_entity }}"
@@ -86,14 +94,11 @@
         - "resume [the] [music]"
         - "continue [the] [music]"
   variables:
-    device_name: "{{ device_attr(trigger.device_id, 'name') | lower | replace(' ', '_') | replace('-', '_') }}"
-    player_entity: "{{ states('sensor.' ~ device_name ~ '_player_entity') }}"
+    music: "{% from 'music.jinja' import music_target %}{{ music_target(trigger.device_id) }}"
+    player_entity: "{{ music.player }}"
   action:
-    - service: select.select_option
-      target:
-        entity_id: select.office_waveshare_esp32_p4_touch_lcd_7b_display_page
-      data:
-        option: "Music"
+    - *need_player
+    - *show_music_page
     - service: media_player.media_play
       target:
         entity_id: "{{ player_entity }}"
@@ -101,7 +106,7 @@
 
 # ##################################################
 # Voice: Volume up
-# Increases the player volume by 5
+# Increases the player volume by 5 (percent)
 # ##################################################
 - id: "voice_volume_up"
   alias: "Voice: Volume up"
@@ -113,27 +118,36 @@
         - "turn it up"
         - "louder"
   variables:
-    device_name: "{{ device_attr(trigger.device_id, 'name') | lower | replace(' ', '_') | replace('-', '_') }}"
-    player_entity: "{{ states('sensor.' ~ device_name ~ '_player_entity') }}"
+    music: "{% from 'music.jinja' import music_target %}{{ music_target(trigger.device_id) }}"
+    player_entity: "{{ music.player }}"
+    volume_step: 5
   action:
-    - service: select.select_option
-      target:
-        entity_id: select.office_waveshare_esp32_p4_touch_lcd_7b_display_page
-      data:
-        option: "Music"
-    - service: squeezebox.call_method
-      target:
-        entity_id: "{{ player_entity }}"
-      data:
-        command: mixer
-        parameters:
-          - volume
-          - "+5"
+    - *need_player
+    - *show_music_page
+    - &volume_step
+      if: "{{ music.backend == 'lms' }}"
+      then:
+        - service: squeezebox.call_method
+          target:
+            entity_id: "{{ player_entity }}"
+          data:
+            command: mixer
+            parameters:
+              - volume
+              - "{{ ('+' if volume_step > 0 else '') ~ volume_step }}"
+      else:
+        - service: media_player.volume_set
+          target:
+            entity_id: "{{ player_entity }}"
+          data:
+            volume_level: >-
+              {% set v = state_attr(player_entity, 'volume_level') | float(0) + volume_step / 100 %}
+              {{ ([0, v, 1] | sort)[1] | round(2) }}
     - set_conversation_response: "Volume increased"
 
 # ##################################################
 # Voice: Volume down
-# Decreases the player volume by 5
+# Decreases the player volume by 5 (percent)
 # ##################################################
 - id: "voice_volume_down"
   alias: "Voice: Volume down"
@@ -145,22 +159,13 @@
         - "turn it down"
         - "quieter"
   variables:
-    device_name: "{{ device_attr(trigger.device_id, 'name') | lower | replace(' ', '_') | replace('-', '_') }}"
-    player_entity: "{{ states('sensor.' ~ device_name ~ '_player_entity') }}"
+    music: "{% from 'music.jinja' import music_target %}{{ music_target(trigger.device_id) }}"
+    player_entity: "{{ music.player }}"
+    volume_step: -5
   action:
-    - service: select.select_option
-      target:
-        entity_id: select.office_waveshare_esp32_p4_touch_lcd_7b_display_page
-      data:
-        option: "Music"
-    - service: squeezebox.call_method
-      target:
-        entity_id: "{{ player_entity }}"
-      data:
-        command: mixer
-        parameters:
-          - volume
-          - "-5"
+    - *need_player
+    - *show_music_page
+    - *volume_step
     - set_conversation_response: "Volume decreased"
 
 # ##################################################
@@ -177,27 +182,32 @@
         - "change [the] volume to {volume}"
         - "change [the] volume to {volume} percent"
   variables:
-    device_name: "{{ device_attr(trigger.device_id, 'name') | lower | replace(' ', '_') | replace('-', '_') }}"
-    player_entity: "{{ states('sensor.' ~ device_name ~ '_player_entity') }}"
+    music: "{% from 'music.jinja' import music_target %}{{ music_target(trigger.device_id) }}"
+    player_entity: "{{ music.player }}"
     volume_level: "{{ trigger.slots.volume | int(0) }}"
   action:
-    - service: select.select_option
-      target:
-        entity_id: select.office_waveshare_esp32_p4_touch_lcd_7b_display_page
-      data:
-        option: "Music"
+    - *need_player
+    - *show_music_page
     - if:
         - condition: template
           value_template: "{{ volume_level >= 0 and volume_level <= 100 }}"
       then:
-        - service: squeezebox.call_method
-          target:
-            entity_id: "{{ player_entity }}"
-          data:
-            command: mixer
-            parameters:
-              - volume
-              - "{{ volume_level }}"
+        - if: "{{ music.backend == 'lms' }}"
+          then:
+            - service: squeezebox.call_method
+              target:
+                entity_id: "{{ player_entity }}"
+              data:
+                command: mixer
+                parameters:
+                  - volume
+                  - "{{ volume_level }}"
+          else:
+            - service: media_player.volume_set
+              target:
+                entity_id: "{{ player_entity }}"
+              data:
+                volume_level: "{{ volume_level / 100 }}"
         - set_conversation_response: "Volume set to {{ volume_level }} percent"
       else:
         - set_conversation_response: "Sorry, volume must be between 0 and 100"
@@ -215,22 +225,27 @@
         - "unmute [the] [music]"
         - "toggle mute"
   variables:
-    device_name: "{{ device_attr(trigger.device_id, 'name') | lower | replace(' ', '_') | replace('-', '_') }}"
-    player_entity: "{{ states('sensor.' ~ device_name ~ '_player_entity') }}"
-    is_muted: "{{ state_attr(player_entity, 'is_volume_muted') }}"
+    music: "{% from 'music.jinja' import music_target %}{{ music_target(trigger.device_id) }}"
+    player_entity: "{{ music.player }}"
+    is_muted: "{{ state_attr(player_entity, 'is_volume_muted') == true }}"
   action:
-    - service: select.select_option
-      target:
-        entity_id: select.office_waveshare_esp32_p4_touch_lcd_7b_display_page
-      data:
-        option: "Music"
-    - service: squeezebox.call_method
-      target:
-        entity_id: "{{ player_entity }}"
-      data:
-        command: mixer
-        parameters:
-          - muting
+    - *need_player
+    - *show_music_page
+    - if: "{{ music.backend == 'lms' }}"
+      then:
+        - service: squeezebox.call_method
+          target:
+            entity_id: "{{ player_entity }}"
+          data:
+            command: mixer
+            parameters:
+              - muting
+      else:
+        - service: media_player.volume_mute
+          target:
+            entity_id: "{{ player_entity }}"
+          data:
+            is_volume_muted: "{{ not is_muted }}"
     - set_conversation_response: >
         {% if is_muted %}Unmuted{% else %}Muted{% endif %}
 
@@ -248,21 +263,20 @@
         - "what is playing"
         - "what's playing"
   variables:
-    device_name: "{{ device_attr(trigger.device_id, 'name') | lower | replace(' ', '_') | replace('-', '_') }}"
-    player_entity: "{{ states('sensor.' ~ device_name ~ '_player_entity') }}"
+    music: "{% from 'music.jinja' import music_target %}{{ music_target(trigger.device_id) }}"
+    player_entity: "{{ music.player }}"
     song: "{{ state_attr(player_entity, 'media_title') }}"
     artist: "{{ state_attr(player_entity, 'media_artist') }}"
     album: "{{ state_attr(player_entity, 'media_album_name') }}"
   action:
-    - service: select.select_option
-      target:
-        entity_id: select.office_waveshare_esp32_p4_touch_lcd_7b_display_page
-      data:
-        option: "Music"
+    - *need_player
+    - *show_music_page
     - if:
         - condition: template
-          value_template: "{{ song not in [none, 'none', ''] }}"
+          value_template: "{{ song not in [none, 'none', 'None', ''] }}"
       then:
-        - set_conversation_response: "This is {{ song }} by {{ artist }} from the album {{ album }}"
+        - set_conversation_response: >
+            This is {{ song }}{{ ' by ' ~ artist if artist not in [none, 'None', ''] else '' }}{{
+            ' from the album ' ~ album if album not in [none, 'None', ''] else '' }}
       else:
         - set_conversation_response: "Nothing is currently playing"

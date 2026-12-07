@@ -1,3 +1,8 @@
+# Music commands play on the speaking device's music target, from
+# custom_templates/music.jinja: Lyrion ("lms": squeezebox.* actions, LMS
+# album ids) or Music Assistant ("ma": music_assistant.* actions, library://
+# URIs). Steps that differ per backend branch on music.backend.
+
 # ##################################################
 # Voice: Play album (by title, optionally "by {artist}")
 # One automation for both forms: "play the album X by Y" can match either
@@ -8,9 +13,10 @@
 #      titles containing "by", e.g. "Stand by Me").
 #   3. Still nothing and an artist was given: exact title match by anyone
 #      (covers a misheard artist name).
-# Album and artist picks rank exact > starts with > contains, shortest
-# first, ignoring case, punctuation and a leading "the" -- never just
-# LMS's first substring hit ("Dark Side of the Moon Bounce").
+# Album and artist picks (pick_album / pick_artist in music.jinja) rank
+# exact > starts with > contains, shortest first, ignoring case,
+# punctuation and a leading "the" -- never just the search's first
+# substring hit ("Dark Side of the Moon Bounce").
 # ##################################################
 - id: "voice_play_album_by_title"
   alias: "Voice: Play album"
@@ -22,9 +28,14 @@
         - "play [the] album {album} by {artist}"
         - "put on [the] album {album} by {artist}"
   variables:
-    device_name: "{{ device_attr(trigger.device_id, 'name') | lower | replace(' ', '_') | replace('-', '_') }}"
-    player_entity: "{{ states('sensor.' ~ device_name ~ '_player_entity') }}"
+    music: "{% from 'music.jinja' import music_target %}{{ music_target(trigger.device_id) }}"
+    player_entity: "{{ music.player }}"
   action:
+    - &need_player
+      if: "{{ music.error != '' }}"
+      then:
+        - set_conversation_response: "{{ music.error }}"
+        - stop: "No music player"
     - variables:
         explicit_artist: "{{ (trigger.slots.artist | default('')) != '' }}"
         full: >
@@ -40,6 +51,7 @@
           {{ full[i + 4:] if i > 0 else '' }}
         artist_id: ""
         artist_name: ""
+        candidates: []
         found: "{{ {'id': ''} }}"
 
     # 1. Artist first
@@ -47,28 +59,29 @@
         - condition: template
           value_template: "{{ artist_part != '' }}"
       then:
-        - service: squeezebox.call_query
-          target:
-            entity_id: "{{ player_entity }}"
-          data:
-            command: artists
-            parameters: ["0", "50", "search:{{ artist_part }}"]
+        - if: "{{ music.backend == 'lms' }}"
+          then:
+            - service: squeezebox.call_query
+              target:
+                entity_id: "{{ player_entity }}"
+              data:
+                command: artists
+                parameters: ["0", "50", "search:{{ artist_part }}"]
+            - variables:
+                candidates: "{{ state_attr(player_entity, 'query_result')['artists_loop'] | default([]) }}"
+          else:
+            - service: music_assistant.search
+              data:
+                config_entry_id: "{{ music.config_entry }}"
+                name: "{{ artist_part }}"
+                media_type: [artist]
+                limit: 25
+                library_only: true
+              response_variable: resp
+            - variables:
+                candidates: "{{ resp.artists | default([]) }}"
         - variables:
-            # Whole-word matches only, so "Stand by Me" doesn't pick "Meat Loaf"
-            artist_best: >
-              {% set c = (' ' ~ artist_part | lower | regex_replace('[^a-z0-9]+', ' ') ~ ' ')
-                         | regex_replace('^ the ', ' ') | regex_replace(' +', ' ') %}
-              {% set ns = namespace(score=99, len=99999, id='', name='') %}
-              {% for a in state_attr(player_entity, 'query_result')['artists_loop'] | default([]) %}
-                {% set t = (' ' ~ a.artist | lower | regex_replace('[^a-z0-9]+', ' ') ~ ' ')
-                           | regex_replace('^ the ', ' ') | regex_replace(' +', ' ') %}
-                {% set s = 0 if t == c else (1 if t.startswith(c) else (2 if c in t else 9)) %}
-                {% if s < 9 and (s < ns.score or (s == ns.score and t | length < ns.len)) %}
-                  {% set ns.score = s %}{% set ns.len = t | length %}
-                  {% set ns.id = a.id | string %}{% set ns.name = a.artist %}
-                {% endif %}
-              {% endfor %}
-              {{ {'id': ns.id, 'name': ns.name} | tojson }}
+            artist_best: "{% from 'music.jinja' import pick_artist %}{{ pick_artist(candidates, artist_part) }}"
         - variables:
             artist_id: "{{ artist_best.id }}"
             artist_name: "{{ artist_best.name }}"
@@ -76,62 +89,63 @@
             - condition: template
               value_template: "{{ artist_id != '' }}"
           then:
-            - service: squeezebox.call_query
-              target:
-                entity_id: "{{ player_entity }}"
-              data:
-                command: albums
-                parameters: ["0", "50", "search:{{ title_part }}", "artist_id:{{ artist_id }}", "tags:la"]
             - variables:
-                wanted: "{{ title_part }}"
-                max_score: 3
-            - variables: &pick_album
-                # In: wanted, max_score (0 exact .. 3 any), player_entity's query_result
-                # Out: found = {id, album, artist} ('' id when no acceptable match)
-                found: >
-                  {% set norm = wanted | lower | regex_replace('^the ', '') | regex_replace('[^a-z0-9]', '') %}
-                  {% set ns = namespace(score=99, len=99999, id='', name='', artist='') %}
-                  {% for a in state_attr(player_entity, 'query_result')['albums_loop'] | default([]) %}
-                    {% set t = a.album | lower | regex_replace('^the ', '') | regex_replace('[^a-z0-9]', '') %}
-                    {% set s = 0 if t == norm else (1 if t.startswith(norm) else (2 if norm in t else 3)) %}
-                    {% if s <= max_score | int and (s < ns.score or (s == ns.score and t | length < ns.len)) %}
-                      {% set ns.score = s %}{% set ns.len = t | length %}
-                      {% set ns.id = a.id | string %}{% set ns.name = a.album %}{% set ns.artist = a.artist | default('') %}
-                    {% endif %}
-                  {% endfor %}
-                  {{ {'id': ns.id, 'album': ns.name, 'artist': ns.artist} | tojson }}
+                query: "{{ title_part }}"
+                by_artist: "{{ artist_id }}"
+            - &search_albums
+              # In: query, by_artist (artist id, or '' for any). Out: candidates.
+              if: "{{ music.backend == 'lms' }}"
+              then:
+                - service: squeezebox.call_query
+                  target:
+                    entity_id: "{{ player_entity }}"
+                  data:
+                    command: albums
+                    parameters: >-
+                      {{ ['0', '50', 'search:' ~ query, 'tags:la']
+                         + (['artist_id:' ~ by_artist] if by_artist else []) }}
+                - variables:
+                    candidates: "{{ state_attr(player_entity, 'query_result')['albums_loop'] | default([]) }}"
+              else:
+                # MA can't filter by artist here; pick_album does it by name
+                - service: music_assistant.search
+                  data:
+                    config_entry_id: "{{ music.config_entry }}"
+                    name: "{{ query }}"
+                    media_type: [album]
+                    limit: 50
+                    library_only: true
+                  response_variable: resp
+                - variables:
+                    candidates: "{{ resp.albums | default([]) }}"
+            - variables:
+                found: >-
+                  {% from 'music.jinja' import pick_album %}
+                  {{ pick_album(candidates, title_part, 3, artist_name if music.backend == 'ma' else '') }}
 
     # 2. Whole phrase as a title
     - if:
         - condition: template
           value_template: "{{ found.id == '' }}"
       then:
-        - service: squeezebox.call_query
-          target:
-            entity_id: "{{ player_entity }}"
-          data:
-            command: albums
-            parameters: ["0", "50", "search:{{ full }}", "tags:la"]
         - variables:
-            wanted: "{{ full }}"
-            max_score: 2
-        - variables: *pick_album
+            query: "{{ full }}"
+            by_artist: ""
+        - *search_albums
+        - variables:
+            found: "{% from 'music.jinja' import pick_album %}{{ pick_album(candidates, full, 2) }}"
 
     # 3. Exact title by anyone (artist misheard or not in library)
     - if:
         - condition: template
           value_template: "{{ found.id == '' and artist_part != '' }}"
       then:
-        - service: squeezebox.call_query
-          target:
-            entity_id: "{{ player_entity }}"
-          data:
-            command: albums
-            parameters: ["0", "50", "search:{{ title_part }}", "tags:la"]
         - variables:
-            wanted: "{{ title_part }}"
-            max_score: 0
-        - variables: *pick_album
+            query: "{{ title_part }}"
+            by_artist: ""
+        - *search_albums
+        - variables:
+            found: "{% from 'music.jinja' import pick_album %}{{ pick_album(candidates, title_part, 0) }}"
 
     - if:
         - condition: template
@@ -146,21 +160,32 @@
               I couldn't find an album called {{ full }}.
             {% endif %}
         - stop: "No matching album"
-    - service: squeezebox.call_method
-      target:
-        entity_id: "{{ player_entity }}"
-      data:
-        command: playlist
-        parameters:
-          - loadtracks
-          - "album.id={{ found.id }}"
+    - if: "{{ music.backend == 'lms' }}"
+      then:
+        - service: squeezebox.call_method
+          target:
+            entity_id: "{{ player_entity }}"
+          data:
+            command: playlist
+            parameters:
+              - loadtracks
+              - "album.id={{ found.id }}"
+      else:
+        - service: music_assistant.play_media
+          target:
+            entity_id: "{{ player_entity }}"
+          data:
+            media_id: "{{ found.id }}"
+            media_type: album
+            enqueue: replace
     - set_conversation_response: >
         Playing {{ found.album }}{{ ' by ' ~ found.artist if found.artist else '' }}.
 
 # ##################################################
 # Voice: Show all albums by artist (no spoken list)
-# Lists albums for a given artist, numbered for follow-up selection,
-# but does NOT speak the first 5 album names
+# Lists albums for a given artist on the panel's screen, numbered for
+# follow-up selection, but does NOT speak the album names. The on-screen
+# popup queries LMS itself, so this needs a Lyrion device with a screen.
 # ##################################################
 - id: "voice_show_all_albums"
   alias: "Voice: Show all albums by artist"
@@ -170,9 +195,15 @@
         - "show [all] [the] albums by {artist}"
         - "show me [all] [the] albums by {artist}"
   variables:
-    device_name: "{{ device_attr(trigger.device_id, 'name') | lower | replace(' ', '_') | replace('-', '_') }}"
-    player_entity: "{{ states('sensor.' ~ device_name ~ '_player_entity') }}"
+    music: "{% from 'music.jinja' import music_target %}{{ music_target(trigger.device_id) }}"
+    player_entity: "{{ music.player }}"
   action:
+    - *need_player
+    - if: "{{ music.backend != 'lms' or music.display == '' }}"
+      then:
+        - set_conversation_response: >
+            This device has no screen. Say "list albums by {{ trigger.slots.artist | trim }}" instead.
+        - stop: "No screen"
     - service: squeezebox.call_query
       target:
         entity_id: "{{ player_entity }}"
@@ -198,7 +229,9 @@
             {% set ns.result = ns.result ~ loop.index ~ '. ' ~ album.album ~ '\n' %}
           {% endfor %}
           {{ ns.result }}
-        stored_ids: "{{ all_albums | map(attribute='id') | list | join(',') }}"
+        stored_ids: >-
+          {% set s = all_albums | map(attribute='id') | map('string') | join(',') %}
+          {{ s if s | length <= 255 else s[:256].rsplit(',', 1)[0] }}
     - service: input_text.set_value
       target:
         entity_id: input_text.last_album_search_ids
@@ -217,7 +250,7 @@
     # Switch display to music page so the popup is visible
     - service: select.select_option
       target:
-        entity_id: "select.{{ device_name }}_display_page"
+        entity_id: "{{ music.display }}"
       data:
         option: "Music"
     - set_conversation_response: >
@@ -227,6 +260,8 @@
 # ##################################################
 # Voice: List albums by artist
 # Lists albums for a given artist, numbered for follow-up selection
+# ("play number 3"). input_text.last_album_search_ids holds the list: LMS
+# album ids, or "ma:" + Music Assistant library album numbers.
 # ##################################################
 - id: "voice_list_albums"
   alias: "Voice: List albums by artist"
@@ -237,27 +272,46 @@
         - "list the albums by {artist}"
         - "what albums do you have by {artist}"
   variables:
-    device_name: "{{ device_attr(trigger.device_id, 'name') | lower | replace(' ', '_') | replace('-', '_') }}"
-    player_entity: "{{ states('sensor.' ~ device_name ~ '_player_entity') }}"
+    music: "{% from 'music.jinja' import music_target %}{{ music_target(trigger.device_id) }}"
+    player_entity: "{{ music.player }}"
   action:
-    - service: squeezebox.call_query
-      target:
-        entity_id: "{{ player_entity }}"
-      data:
-        command: albums
-        parameters:
-          - "0"
-          - "50"
-          - "search:{{ trigger.slots.artist | trim }}"
-          - "tags:l"
-          - "sort:album"
+    - *need_player
+    - variables:
+        all_albums: []
+    - if: "{{ music.backend == 'lms' }}"
+      then:
+        - service: squeezebox.call_query
+          target:
+            entity_id: "{{ player_entity }}"
+          data:
+            command: albums
+            parameters:
+              - "0"
+              - "50"
+              - "search:{{ trigger.slots.artist | trim }}"
+              - "tags:l"
+              - "sort:album"
+        - variables:
+            all_albums: "{{ state_attr(player_entity, 'query_result')['albums_loop'] | default([]) }}"
+      else:
+        - service: music_assistant.search
+          data:
+            config_entry_id: "{{ music.config_entry }}"
+            name: "{{ trigger.slots.artist | trim }}"
+            media_type: [album]
+            limit: 50
+            library_only: true
+          response_variable: resp
+        - variables:
+            all_albums: >-
+              {% from 'music.jinja' import albums_by %}
+              {{ albums_by(resp.albums | default([]), trigger.slots.artist | trim) }}
     - service: input_text.set_value
       target:
         entity_id: input_text.last_music_search_artist
       data:
         value: "{{ trigger.slots.artist }}"
     - variables:
-        all_albums: "{{ state_attr(player_entity, 'query_result')['albums_loop'] | default([]) }}"
         total: "{{ all_albums | count }}"
         numbered_spoken: >
           {% set ns = namespace(result='') %}
@@ -271,7 +325,10 @@
             {% set ns.result = ns.result ~ loop.index ~ '. ' ~ album.album ~ '\n' %}
           {% endfor %}
           {{ ns.result }}
-        stored_ids: "{{ all_albums | map(attribute='id') | list | join(',') }}"
+        stored_ids: >-
+          {% set s = ('ma:' if music.backend == 'ma' else '')
+                     ~ (all_albums | map(attribute='id') | map('string') | join(',')) %}
+          {{ s if s | length <= 255 else s[:256].rsplit(',', 1)[0] }}
     - service: input_text.set_value
       target:
         entity_id: input_text.last_album_search_ids
@@ -281,26 +338,28 @@
       data:
         title: "Albums by {{ trigger.slots.artist }}"
         message: "{{ numbered_notification }}"
-    # Trigger the on-screen album search popup on the ESP32
-    - service: input_text.set_value
-      target:
-        entity_id: input_text.album_search_trigger
-      data:
-        value: "{{ trigger.slots.artist }}"
-    # Switch display to music page so the popup is visible
-    - service: select.select_option
-      target:
-        entity_id: "select.{{ device_name }}_display_page"
-      data:
-        option: "Music"
+    - if: "{{ music.display != '' }}"
+      then:
+        # Trigger the on-screen album search popup on the ESP32
+        - service: input_text.set_value
+          target:
+            entity_id: input_text.album_search_trigger
+          data:
+            value: "{{ trigger.slots.artist }}"
+        # Switch display to music page so the popup is visible
+        - service: select.select_option
+          target:
+            entity_id: "{{ music.display }}"
+          data:
+            option: "Music"
     - set_conversation_response: >
-        I found {{ total }} albums by {{ trigger.slots.artist }}.
-        {% if total | int > 5 %}
-        The first 5 are. {{ numbered_spoken }}
-        They are listed on the screen. Tap an album to play it.
+        {% if total | int == 0 %}
+        I couldn't find any albums by {{ trigger.slots.artist }}.
         {% else %}
-        They are. {{ numbered_spoken }}
-        They are listed on the screen. Tap an album to play it.
+        I found {{ total }} albums by {{ trigger.slots.artist }}.
+        {% if total | int > 5 %}The first 5 are. {% else %}They are. {% endif %}{{ numbered_spoken }}
+        {% if music.display != '' %}They are listed on the screen. Tap an album to play it.
+        {% else %}Say "play number" followed by the one you want.{% endif %}
         {% endif %}
 
 # ##################################################
@@ -318,8 +377,8 @@
         - "play [the] {number}nd [one]"
         - "play [the] {number}rd [one]"
   variables:
-    device_name: "{{ device_attr(trigger.device_id, 'name') | lower | replace(' ', '_') | replace('-', '_') }}"
-    player_entity: "{{ states('sensor.' ~ device_name ~ '_player_entity') }}"
+    music: "{% from 'music.jinja' import music_target %}{{ music_target(trigger.device_id) }}"
+    player_entity: "{{ music.player }}"
     number: >
       {% set words = {
         'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5,
@@ -342,46 +401,60 @@
       {% else %}
         0
       {% endif %}
+    raw_ids: "{{ states('input_text.last_album_search_ids') }}"
+    list_backend: "{{ 'ma' if raw_ids.startswith('ma:') else 'lms' }}"
+    ids: >-
+      {{ (raw_ids[3:] if list_backend == 'ma' else raw_ids).split(',')
+         | map('trim') | reject('eq', '') | list
+         if raw_ids not in ['', 'unknown', 'unavailable'] else [] }}
   action:
-    - service: persistent_notification.create
-      data:
-        title: "Debug"
-        message: >
-          stored_ids: {{ states('input_text.last_album_search_ids') }}
-          count: {{ states('input_text.last_album_search_ids').split(',') | count }}
-          number: {{ number }}
+    - *need_player
     - if:
         - condition: template
-          value_template: >
-            {{ states('input_text.last_album_search_ids') not in ['', 'unknown']
-               and number | int > 0
-               and number | int <= states('input_text.last_album_search_ids').split(',') | count }}
+          value_template: "{{ ids | count > 0 and list_backend != music.backend }}"
+      then:
+        - set_conversation_response: >
+            That album list came from a different speaker. Ask for the albums by an artist again here.
+        - stop: "List from another backend"
+    - if:
+        - condition: template
+          value_template: "{{ number | int > 0 and number | int <= ids | count }}"
       then:
         - variables:
-            album_id: "{{ states('input_text.last_album_search_ids').split(',')[number | int - 1] | trim }}"
-        - service: squeezebox.call_method
-          target:
-            entity_id: "{{ player_entity }}"
-          data:
-            command: playlist
-            parameters:
-              - loadtracks
-              - "album.id={{ album_id }}"
+            album_id: "{{ ids[number | int - 1] }}"
+        - if: "{{ music.backend == 'lms' }}"
+          then:
+            - service: squeezebox.call_method
+              target:
+                entity_id: "{{ player_entity }}"
+              data:
+                command: playlist
+                parameters:
+                  - loadtracks
+                  - "album.id={{ album_id }}"
+          else:
+            - service: music_assistant.play_media
+              target:
+                entity_id: "{{ player_entity }}"
+              data:
+                media_id: "library://album/{{ album_id }}"
+                media_type: album
+                enqueue: replace
         - set_conversation_response: "Playing album number {{ number }}"
       else:
         - set_conversation_response: >
-            {% set total = states('input_text.last_album_search_ids').split(',') | count %}
-            {% if states('input_text.last_album_search_ids') in ['', 'unknown'] %}
+            {% if ids | count == 0 %}
               There is no album list to choose from. Try asking to list albums by an artist first.
-            {% elif number | int > total %}
-              Number {{ number }} is out of range. There are only {{ total }} albums in the list. Check the notification for the full numbered list.
+            {% elif number | int > ids | count %}
+              Number {{ number }} is out of range. There are only {{ ids | count }} albums in the list. Check the notification for the full numbered list.
             {% else %}
               Sorry, I could not find that album number.
             {% endif %}
 
 # ##################################################
 # Voice: Filter albums within list
-# Finds albums within populated list (populated by 'List albums by artist' above)
+# Finds albums by the last listed artist (from 'List albums by artist'
+# above) whose titles contain a term
 # ##################################################
 - id: "voice_filter_albums"
   alias: "Voice: Filter albums"
@@ -392,39 +465,57 @@
         - "search [those] [albums] for {term}"
         - "filter [albums] by {term}"
   variables:
-    device_name: "{{ device_attr(trigger.device_id, 'name') | lower | replace(' ', '_') | replace('-', '_') }}"
-    player_entity: "{{ states('sensor.' ~ device_name ~ '_player_entity') }}"
+    music: "{% from 'music.jinja' import music_target %}{{ music_target(trigger.device_id) }}"
+    player_entity: "{{ music.player }}"
     last_artist: "{{ states('input_text.last_music_search_artist') }}"
   action:
+    - *need_player
     - if:
         - condition: template
-          value_template: "{{ last_artist != '' and last_artist != 'unknown' }}"
+          value_template: "{{ last_artist not in ['', 'unknown', 'unavailable'] }}"
       then:
-        - service: squeezebox.call_query
-          target:
-            entity_id: "{{ player_entity }}"
-          data:
-            command: artists
-            parameters:
-              - "0"
-              - "1"
-              - "search:{{ last_artist }}"
         - variables:
-            artist_id: "{{ state_attr(player_entity, 'query_result')['artists_loop'][0]['id'] }}"
-        - service: squeezebox.call_query
-          target:
-            entity_id: "{{ player_entity }}"
-          data:
-            command: albums
-            parameters:
-              - "0"
-              - "50"
-              - "search:{{ trigger.slots.term | trim }}"
-              - "artist_id:{{ artist_id }}"
-              - "tags:l"
+            filtered: []
+        - if: "{{ music.backend == 'lms' }}"
+          then:
+            - service: squeezebox.call_query
+              target:
+                entity_id: "{{ player_entity }}"
+              data:
+                command: artists
+                parameters:
+                  - "0"
+                  - "1"
+                  - "search:{{ last_artist }}"
+            - variables:
+                artist_id: "{{ state_attr(player_entity, 'query_result')['artists_loop'][0]['id'] }}"
+            - service: squeezebox.call_query
+              target:
+                entity_id: "{{ player_entity }}"
+              data:
+                command: albums
+                parameters:
+                  - "0"
+                  - "50"
+                  - "search:{{ trigger.slots.term | trim }}"
+                  - "artist_id:{{ artist_id }}"
+                  - "tags:l"
+            - variables:
+                filtered: "{{ state_attr(player_entity, 'query_result')['albums_loop'] | default([]) }}"
+          else:
+            - service: music_assistant.search
+              data:
+                config_entry_id: "{{ music.config_entry }}"
+                name: "{{ trigger.slots.term | trim }}"
+                media_type: [album]
+                limit: 50
+                library_only: true
+              response_variable: resp
+            - variables:
+                filtered: >-
+                  {% from 'music.jinja' import albums_by %}
+                  {{ albums_by(resp.albums | default([]), last_artist) }}
         - variables:
-            filtered: >
-              {{ state_attr(player_entity, 'query_result')['albums_loop'] | default([]) }}
             album_list: >
               {{ filtered[:5] | map(attribute='album') | list | join('. ') }}
         - service: persistent_notification.create
