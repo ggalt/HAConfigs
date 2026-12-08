@@ -15,7 +15,8 @@ relative to ROOT, so the same plan can be applied on Linux or Windows.
 
 Only these text frames are ever written: TPE2 (album artist), TPE1 (track
 artist, only where empty or a known truncation), TALB (album title) and TIT2
-(song title, only from hand-made plans that fill empty titles), plus
+(song title) and TRCK (track number), the last two only from hand-made
+plans that repair missing or broken values, plus
 TPOS (disc number) where a disc suffix is removed from a title and the file has
 none. Tags are loaded untranslated and saved in the file's own ID3 version
 (2.3 stays 2.3), so other frames are written back unchanged, except that
@@ -28,9 +29,9 @@ Needs: mutagen (pip install mutagen).
 import argparse, collections, json, os, re, sys, time, unicodedata
 from pathlib import Path
 
-from mutagen.id3 import ID3, ID3NoHeaderError, TALB, TIT2, TPE1, TPE2, TPOS
+from mutagen.id3 import ID3, ID3NoHeaderError, TALB, TIT2, TPE1, TPE2, TPOS, TRCK
 
-FRAMES = {"TPE2": TPE2, "TPE1": TPE1, "TALB": TALB, "TPOS": TPOS, "TIT2": TIT2}
+FRAMES = {"TPE2": TPE2, "TPE1": TPE1, "TALB": TALB, "TPOS": TPOS, "TIT2": TIT2, "TRCK": TRCK}
 VARIOUS = "Various Artists"
 VARIOUS_FOLDERS = {"various", "various artists"}
 
