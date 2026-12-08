@@ -113,15 +113,35 @@
   {{- {'id': ns.id, 'album': ns.name, 'artist': ns.artist} | tojson -}}
 {%- endmacro -%}
 
-{#- albums_by(candidates, artist) -> [{id, album}] sorted by title: the MA
-    albums whose artist contains the spoken artist name. id is the number of
-    library://album/<id>, to keep input_text.last_album_search_ids short. -#}
-{%- macro albums_by(candidates, artist) -%}
-  {%- set ns = namespace(l=[]) -%}
-  {%- for a in candidates | default([], true) -%}
-    {%- if (a.uri | default('')).startswith('library://album/') and _by_artist(a, artist) -%}
-      {%- set ns.l = ns.l + [{'id': a.uri.split('/')[-1], 'album': a.name}] -%}
-    {%- endif -%}
+{#- albums_by(results, artist) -> [{uri, num, album, artist}] sorted by title:
+    the MA library albums by `artist` (whole words), from a music_assistant.search
+    response searched for that artist with media_type [album, track].
+    Both are needed: MA credits every album without an ALBUMARTIST tag to
+    "Various Artists" (~40% of this library, e.g. Pink Floyd's Meddle), so those
+    are found through their tracks' artists; albums whose tracks credit band
+    members (Dark Side of the Moon) are found through the album artist.
+    num is the number of library://album/<num>, to keep
+    input_text.last_album_search_ids short. -#}
+{%- macro _matching_name(item, artist) -%}
+  {%- set w = _words(artist) -%}
+  {%- set names = item.artists | default([]) | map(attribute='name') | select('string') | list -%}
+  {%- for n in names if w in _words(n) -%}{%- if loop.first -%}{{ n }}{%- endif -%}{%- endfor -%}
+{%- endmacro -%}
+{%- macro albums_by(results, artist) -%}
+  {%- set ns = namespace(l=[], seen=[]) -%}
+  {%- set albums = results.albums | default([], true) if results is mapping else results -%}
+  {%- set tracks = results.tracks | default([], true) if results is mapping else [] -%}
+  {%- for a in albums if (a.uri | default('')).startswith('library://album/')
+                         and a.uri not in ns.seen and _by_artist(a, artist) -%}
+    {%- set ns.seen = ns.seen + [a.uri] -%}
+    {%- set ns.l = ns.l + [{'uri': a.uri, 'num': a.uri.split('/')[-1], 'album': a.name,
+                            'artist': _album_artist(a)}] -%}
+  {%- endfor -%}
+  {%- for t in tracks if t.album is mapping and (t.album.uri | default('')).startswith('library://album/')
+                        and t.album.uri not in ns.seen and _by_artist(t, artist) -%}
+    {%- set ns.seen = ns.seen + [t.album.uri] -%}
+    {%- set ns.l = ns.l + [{'uri': t.album.uri, 'num': t.album.uri.split('/')[-1], 'album': t.album.name,
+                            'artist': _matching_name(t, artist)}] -%}
   {%- endfor -%}
   {{- ns.l | sort(attribute='album') | tojson -}}
 {%- endmacro -%}

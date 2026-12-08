@@ -94,6 +94,8 @@
                 by_artist: "{{ artist_id }}"
             - &search_albums
               # In: query, by_artist (artist id, or '' for any). Out: candidates.
+              # MA with an artist: all that artist's albums (albums_by: album
+              # artist or track artist), so pick_album then ranks by title.
               if: "{{ music.backend == 'lms' }}"
               then:
                 - service: squeezebox.call_query
@@ -107,21 +109,20 @@
                 - variables:
                     candidates: "{{ state_attr(player_entity, 'query_result')['albums_loop'] | default([]) }}"
               else:
-                # MA can't filter by artist here; pick_album does it by name
                 - service: music_assistant.search
                   data:
                     config_entry_id: "{{ music.config_entry }}"
-                    name: "{{ query }}"
-                    media_type: [album]
-                    limit: 50
+                    name: "{{ artist_name if by_artist else query }}"
+                    media_type: "{{ ['album', 'track'] if by_artist else ['album'] }}"
+                    limit: "{{ 500 if by_artist else 50 }}"
                     library_only: true
                   response_variable: resp
                 - variables:
-                    candidates: "{{ resp.albums | default([]) }}"
+                    candidates: >-
+                      {% from 'music.jinja' import albums_by %}
+                      {{ albums_by(resp, artist_name) if by_artist else resp.albums | default([]) }}
             - variables:
-                found: >-
-                  {% from 'music.jinja' import pick_album %}
-                  {{ pick_album(candidates, title_part, 3, artist_name if music.backend == 'ma' else '') }}
+                found: "{% from 'music.jinja' import pick_album %}{{ pick_album(candidates, title_part, 3) }}"
 
     # 2. Whole phrase as a title
     - if:
@@ -298,14 +299,14 @@
           data:
             config_entry_id: "{{ music.config_entry }}"
             name: "{{ trigger.slots.artist | trim }}"
-            media_type: [album]
-            limit: 50
+            media_type: [album, track]
+            limit: 500
             library_only: true
           response_variable: resp
         - variables:
             all_albums: >-
               {% from 'music.jinja' import albums_by %}
-              {{ albums_by(resp.albums | default([]), trigger.slots.artist | trim) }}
+              {{ albums_by(resp, trigger.slots.artist | trim) }}
     - service: input_text.set_value
       target:
         entity_id: input_text.last_music_search_artist
@@ -327,7 +328,8 @@
           {{ ns.result }}
         stored_ids: >-
           {% set s = ('ma:' if music.backend == 'ma' else '')
-                     ~ (all_albums | map(attribute='id') | map('string') | join(',')) %}
+                     ~ (all_albums | map(attribute='num' if music.backend == 'ma' else 'id')
+                        | map('string') | join(',')) %}
           {{ s if s | length <= 255 else s[:256].rsplit(',', 1)[0] }}
     - service: input_text.set_value
       target:
@@ -506,15 +508,17 @@
             - service: music_assistant.search
               data:
                 config_entry_id: "{{ music.config_entry }}"
-                name: "{{ trigger.slots.term | trim }}"
-                media_type: [album]
-                limit: 50
+                name: "{{ last_artist }}"
+                media_type: [album, track]
+                limit: 500
                 library_only: true
               response_variable: resp
             - variables:
                 filtered: >-
                   {% from 'music.jinja' import albums_by %}
-                  {{ albums_by(resp.albums | default([]), last_artist) }}
+                  {% set term = trigger.slots.term | trim | lower %}
+                  {{ (albums_by(resp, last_artist) | from_json)
+                     | selectattr('album', 'search', term, ignorecase=True) | list }}
         - variables:
             album_list: >
               {{ filtered[:5] | map(attribute='album') | list | join('. ') }}
