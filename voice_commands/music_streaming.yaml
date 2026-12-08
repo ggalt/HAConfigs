@@ -1,7 +1,7 @@
 # Radio and streaming services for the speaking device's music target
-# (see custom_templates/music.jinja). Pandora (Pyrrha plugin) and the
-# streaming test exist only in Lyrion; on a Music Assistant device they
-# say so instead.
+# (see custom_templates/music.jinja). Pandora plays through Lyrion's Pyrrha
+# plugin on "lms" devices and Music Assistant's Pandora provider on "ma"
+# devices; the streaming test exists only in Lyrion.
 
 # ##################################################
 # Voice: Play radio
@@ -92,7 +92,10 @@
 
 # ##################################################
 # Voice: Play Pandora
-# Plays Pandora station via Pyrrha plugin (Lyrion only)
+# lms: stations from Lyrion's Pyrrha plugin.
+# ma:  stations from Music Assistant's library radio (the Pandora provider
+#      syncs your stations there; the library may also hold a few TuneIn
+#      favourites such as WAMU). Same station ranking for both.
 # ##################################################
 - id: "voice_play_pandora"
   alias: "Voice: Play Pandora"
@@ -107,23 +110,33 @@
     player_entity: "{{ music.player }}"
   action:
     - *need_player
-    - if: "{{ music.backend != 'lms' }}"
-      then:
-        - set_conversation_response: "Sorry, Pandora isn't available on this speaker."
-        - stop: "Pandora needs Lyrion"
     - *show_music_page
-    - service: squeezebox.call_query
-      target:
-        entity_id: "{{ player_entity }}"
-      data:
-        command: pyrrha
-        parameters:
-          - items
-          - "0"
-          - "250"
+    - variables:
+        stations: []
+    - if: "{{ music.backend == 'lms' }}"
+      then:
+        - service: squeezebox.call_query
+          target:
+            entity_id: "{{ player_entity }}"
+          data:
+            command: pyrrha
+            parameters:
+              - items
+              - "0"
+              - "250"
+        - variables:
+            stations: "{{ state_attr(player_entity, 'query_result')['loop_loop'] | default([]) }}"
+      else:
+        - service: music_assistant.get_library
+          data:
+            config_entry_id: "{{ music.config_entry }}"
+            media_type: radio
+            limit: 1000
+          response_variable: resp
+        - variables:
+            stations: "{{ resp['items'] | default([]) }}"
     - variables:
         spoken: "{{ trigger.slots.station | trim | regex_replace('[.!?,]+$', '') }}"
-        stations: "{{ state_attr(player_entity, 'query_result')['loop_loop'] | default([]) }}"
     # Pick the closest station name. Names are compared lowercase, accents
     # folded, "&"/"N'" read as "and", without punctuation, a leading "the" or
     # a trailing "radio". Rank: exact, starts with, contains (whole words);
@@ -148,7 +161,7 @@
             {% set s = 0 if tw == w else (1 if tw.startswith(w ~ ' ') else (2 if (' ' ~ w ~ ' ') in (' ' ~ tw ~ ' ')
                   else (3 if tk == k else (4 if tk.startswith(k ~ ' ') else (5 if (' ' ~ k ~ ' ') in (' ' ~ tk ~ ' ') else 9))))) %}
             {% if s < 9 and (s < ns.score or (s == ns.score and tw | length < ns.len)) %}
-              {% set ns.score = s %}{% set ns.len = tw | length %}{% set ns.id = st.id | string %}{% set ns.name = st.name %}
+              {% set ns.score = s %}{% set ns.len = tw | length %}{% set ns.id = (st.id if st.id is defined else st.uri) | string %}{% set ns.name = st.name %}
             {% endif %}
           {% endfor %}
           {% endif %}
@@ -160,15 +173,25 @@
         - condition: template
           value_template: "{{ station_name != '' }}"
       then:
-        - service: squeezebox.call_method
-          target:
-            entity_id: "{{ player_entity }}"
-          data:
-            command: pyrrha
-            parameters:
-              - playlist
-              - play
-              - "item_id:{{ station_id }}"
+        - if: "{{ music.backend == 'lms' }}"
+          then:
+            - service: squeezebox.call_method
+              target:
+                entity_id: "{{ player_entity }}"
+              data:
+                command: pyrrha
+                parameters:
+                  - playlist
+                  - play
+                  - "item_id:{{ station_id }}"
+          else:
+            - service: music_assistant.play_media
+              target:
+                entity_id: "{{ player_entity }}"
+              data:
+                media_id: "{{ station_id }}"
+                media_type: radio
+                enqueue: replace
         - set_conversation_response: "Playing {{ station_name }} on Pandora"
       else:
         - set_conversation_response: "Sorry, I couldn't find a {{ spoken }} station on Pandora"
