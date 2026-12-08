@@ -121,6 +121,21 @@
                     candidates: >-
                       {% from 'music.jinja' import albums_by %}
                       {{ albums_by(resp, artist_name) if by_artist else resp.albums | default([]) }}
+                # MA searches album names only, and keeps edition suffixes in a
+                # separate field: "wish you were here 50th anniversary" finds
+                # nothing, so retry on the first three words; ranking sorts it out.
+                - if: "{{ not by_artist and candidates | count == 0 and query.split() | count > 3 }}"
+                  then:
+                    - service: music_assistant.search
+                      data:
+                        config_entry_id: "{{ music.config_entry }}"
+                        name: "{{ query.split()[:3] | join(' ') }}"
+                        media_type: [album]
+                        limit: 50
+                        library_only: true
+                      response_variable: resp_short
+                    - variables:
+                        candidates: "{{ resp_short.albums | default([]) }}"
             - variables:
                 found: "{% from 'music.jinja' import pick_album %}{{ pick_album(candidates, title_part, 3) }}"
 

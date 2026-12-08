@@ -59,6 +59,10 @@
     ------------------------------------------------------------------ -#}
 {%- macro _title(x) -%}{{ x | lower | regex_replace('^the ', '') | regex_replace('[^a-z0-9]', '') }}{%- endmacro -%}
 {%- macro _words(x) -%}{{ (' ' ~ x | lower | regex_replace('[^a-z0-9]+', ' ') ~ ' ') | regex_replace('^ the ', ' ') | regex_replace(' +', ' ') }}{%- endmacro -%}
+{#- MA splits edition suffixes into `version` ("Wish You Were Here" +
+    "50th Anniversary Commemorative Edition"); put them back so the plain
+    title matches the original album exactly. -#}
+{%- macro _full_name(x) -%}{{ x.name ~ (' - ' ~ x.version if x.version | default('') else '') }}{%- endmacro -%}
 {%- macro _album_artist(a) -%}{{ a.artist if a.artist is defined else (a.artists | default([]) | map(attribute='name') | join(', ')) }}{%- endmacro -%}
 
 {#- Does album a have an artist whose name contains every word of `artist`
@@ -91,20 +95,27 @@
 
 {#- pick_album(candidates, wanted, max_score, artist='') -> {id, album, artist}
     Rank on titles lowercased without punctuation or a leading "the":
-    0 exact, 1 starts with, 2 contains, 3 anything; accept <= max_score;
-    ties to the shortest title. Never just the first hit (search is
+    0 exact, 1 starts with, 2 contains, 3 anything; accept <= max_score.
+    Ties go first to an album with a real album artist (not "Various
+    Artists", not found only through its tracks), then to the shortest title.
+    MA needs the first rule: it credits untagged albums to Various Artists
+    and drops title suffixes, so Pink Floyd's "The Dark Side Of The Moon -
+    Live At Wembley 1974" is a second "The Dark Side Of The Moon". Never just the first hit (search is
     substring-based: "Dark Side of the Moon" also finds "...Moon Bounce").
     artist: keep only albums by that artist (MA; LMS filters by artist_id). -#}
 {%- macro pick_album(candidates, wanted, max_score, artist='') -%}
   {%- set norm = _title(wanted) -%}
-  {%- set ns = namespace(score=99, len=99999, id='', name='', artist='') -%}
+  {%- set ns = namespace(rank=[99, 1, 99999], id='', name='', artist='') -%}
   {%- for a in candidates | default([], true) -%}
     {%- if not artist or _by_artist(a, artist) -%}
-      {%- set n = a.album if a.album is defined else a.name -%}
+      {%- set n = a.album if a.album is defined else _full_name(a) -%}
       {%- set t = _title(n) -%}
       {%- set s = 0 if t == norm else (1 if t.startswith(norm) else (2 if norm in t else 3)) -%}
-      {%- if s <= max_score | int and (s < ns.score or (s == ns.score and t | length < ns.len)) -%}
-        {%- set ns.score = s -%}{%- set ns.len = t | length -%}
+      {%- set untagged = 1 if (a.tagged is defined and a.tagged != 'yes')
+                           or (_album_artist(a) | lower | trim) in ['various artists', 'various', ''] else 0 -%}
+      {%- set rank = [s, untagged, t | length] -%}
+      {%- if s <= max_score | int and rank < ns.rank -%}
+        {%- set ns.rank = rank -%}
         {%- set ns.id = (a.id if a.id is defined else a.uri) | string -%}
         {%- set ns.name = n -%}{%- set ns.artist = _album_artist(a) -%}
       {%- endif -%}
@@ -113,7 +124,8 @@
   {{- {'id': ns.id, 'album': ns.name, 'artist': ns.artist} | tojson -}}
 {%- endmacro -%}
 
-{#- albums_by(results, artist) -> [{uri, num, album, artist}] sorted by title:
+{#- albums_by(results, artist) -> [{uri, num, album, artist, tagged}] sorted by title
+    (tagged = 'yes' when found through the album artist, '' through tracks):
     the MA library albums by `artist` (whole words), from a music_assistant.search
     response searched for that artist with media_type [album, track].
     Both are needed: MA credits every album without an ALBUMARTIST tag to
@@ -134,14 +146,14 @@
   {%- for a in albums if (a.uri | default('')).startswith('library://album/')
                          and a.uri not in ns.seen and _by_artist(a, artist) -%}
     {%- set ns.seen = ns.seen + [a.uri] -%}
-    {%- set ns.l = ns.l + [{'uri': a.uri, 'num': a.uri.split('/')[-1], 'album': a.name,
-                            'artist': _album_artist(a)}] -%}
+    {%- set ns.l = ns.l + [{'uri': a.uri, 'num': a.uri.split('/')[-1], 'album': _full_name(a),
+                            'artist': _album_artist(a), 'tagged': 'yes'}] -%}
   {%- endfor -%}
   {%- for t in tracks if t.album is mapping and (t.album.uri | default('')).startswith('library://album/')
                         and t.album.uri not in ns.seen and _by_artist(t, artist) -%}
     {%- set ns.seen = ns.seen + [t.album.uri] -%}
-    {%- set ns.l = ns.l + [{'uri': t.album.uri, 'num': t.album.uri.split('/')[-1], 'album': t.album.name,
-                            'artist': _matching_name(t, artist)}] -%}
+    {%- set ns.l = ns.l + [{'uri': t.album.uri, 'num': t.album.uri.split('/')[-1], 'album': _full_name(t.album),
+                            'artist': _matching_name(t, artist), 'tagged': ''}] -%}
   {%- endfor -%}
   {{- ns.l | sort(attribute='album') | tojson -}}
 {%- endmacro -%}
