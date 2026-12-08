@@ -33,7 +33,7 @@
           'display': 'select.office_waveshare_esp32_p4_touch_lcd_7b_display_page'},
       'kitchen_echo': {
           'backend': 'ma',
-          'player': 'media_player.kitchen_echo_2'},
+          'player': 'media_player.kitchen_echo'},
   } -%}
   {%- set name = (device_attr(device_id, 'name') or '') | lower | replace(' ', '_') | replace('-', '_') -%}
   {%- set fallback_sensor = 'sensor.' ~ name ~ '_player_entity' -%}
