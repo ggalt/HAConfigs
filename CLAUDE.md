@@ -31,6 +31,14 @@ The server is Home Assistant at `homeassistant.local` (192.168.1.189), reached w
 - The automation reload needs a long-lived HA token in `~/.config/ha-voice-sync/token` (the add-on's own token can't call the Core API); without it, reload by hand in Developer Tools → YAML → Automations.
 - **Test a command without the device:** `POST /api/conversation/process` with `{"text": "...", "language": "en"}` and the token above returns the spoken reply. Commands that add or check off items change the user's real lists -- only test read-only ones unless asked.
 
+### LLM fallback (pipeline "Local + LLM")
+
+Since 2026-12-09 the Kitchen Echo uses the pipeline **"Local + LLM"**: same STT, TTS and wake word as "Local", but sentences nothing local matches go to a Groq-backed LLM agent (`conversation.extended_openai_conversation`) with a web search tool. That agent and its search backend live in `~/HAProjects/voice-assistant-llm` (see its `ha/pipeline.md`). Order in HA 2026.12: **conversation-trigger automations first, then local intents (built-in + `custom_sentences/`), then the LLM.**
+
+- A new automation or custom sentence takes its phrasing away from the LLM, so a broad wildcard (`{anything}`) can swallow general questions.
+- A mis-heard command that matches nothing now reaches the LLM instead of "Sorry, I couldn't understand that". The agent has no device access and is told to answer "I didn't catch that".
+- Rollback per satellite: set its `select.*_assistant` back to `Local`.
+
 ### Voice timers (`timers.yaml`, `custom_sentences/en/timers.yaml`)
 
 Voice timers are HA's **built-in Assist timers** (`HassStartTimer`, `HassCancelTimer`, `HassTimerStatus`, ...), not `timer.*` helper entities. HA keeps them per satellite (in memory -- lost on HA restart) and sends start/update/cancel/finish events to the device that set them; the `voice_assistant: on_timer_*` triggers in `timers.yaml` are what advertise timer support. The alarm announces finished timers by name ("Your pizza and pasta timers have finished") via `tts.speak`, and saying the wake word dismisses it.
