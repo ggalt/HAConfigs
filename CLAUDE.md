@@ -33,7 +33,7 @@ The server is Home Assistant at `homeassistant.local` (192.168.1.189), reached w
 
 ### LLM fallback (pipeline "Local + LLM")
 
-Since 2026-12-09 the Kitchen Echo uses the pipeline **"Local + LLM"**: same STT, TTS and wake word as "Local", but sentences nothing local matches go to a Groq-backed LLM agent (`conversation.extended_openai_conversation`) with a web search tool. That agent and its search backend live in `~/HAProjects/voice-assistant-llm` (see its `ha/pipeline.md`). Order in HA 2026.12: **conversation-trigger automations first, then local intents (built-in + `custom_sentences/`), then the LLM.**
+Since 2026-12-09 both satellites (Kitchen Echo and Waveshare panel) use the pipeline **"Local + LLM"**: same STT, TTS and wake word as "Local", but sentences nothing local matches go to a Groq-backed LLM agent (`conversation.extended_openai_conversation`) with a web search tool. That agent and its search backend live in `~/HAProjects/voice-assistant-llm` (see its `ha/pipeline.md`). Order in HA 2026.12: **conversation-trigger automations first, then local intents (built-in + `custom_sentences/`), then the LLM.**
 
 - A new automation or custom sentence takes its phrasing away from the LLM, so a broad wildcard (`{anything}`) can swallow general questions.
 - A mis-heard command that matches nothing now reaches the LLM instead of "Sorry, I couldn't understand that". The agent has no device access and is told to answer "I didn't catch that".
