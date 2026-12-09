@@ -17,7 +17,12 @@ homeassistant:
   packages: !include_dir_named packages
 ```
 
-for `packages/`. The web search package reads its token from `secrets.yaml` (`search_service_auth: "Bearer <token>"`).
+for `packages/`. Packages that need a host or a token read them from Home Assistant's `secrets.yaml` (on the server, next to `configuration.yaml`; never in this repo). The web search package (`packages/web_search.yaml`, for [voice-assistant-llm](https://github.com/ggalt/voice-assistant-llm)) needs:
+
+```yaml
+web_search_url: "http://<search-service-host>:8765/search"
+search_service_auth: "Bearer <SEARCH_TOKEN from the search server's .env>"
+```
 
 You may not wish to use these as they are, but they should give you a starting point for similar commands.
 
@@ -34,4 +39,27 @@ The music commands need a few HA helpers, all exposed to the voice assistants:
 
 ## Deploying
 
-`scripts/ha-voice-sync.sh status | pull [--apply] | push [--force]`. It needs an `ssh` host alias `ha` for the HA "Terminal & SSH" add-on and a long-lived token in `~/.config/ha-voice-sync/token` for the reloads. `push` deploys the committed HEAD only, backs up the server copy, runs `ha core check` (rolling back on failure) and reloads.
+`scripts/ha-voice-sync.sh status | pull [--apply] | push [--force]`.
+
+One-time setup:
+
+1. Key-based ssh to HA's "Terminal & SSH" add-on (user `root`), ideally as a host alias in `~/.ssh/config`:
+   ```
+   Host ha
+       HostName <home-assistant-ip>
+       User root
+   ```
+2. A long-lived access token (Profile → Security) saved to a file, e.g. `~/.config/ha-voice-sync/token`, `chmod 600`. Optional: without it you reload by hand.
+3. The local settings file, which is gitignored:
+   ```bash
+   cp .env.example .env && chmod 600 .env
+   $EDITOR .env    # HA_URL, HA_SSH_HOST, HA_TOKEN_FILE: replace every <placeholder>
+   ```
+   The script stops and names any setting that is missing. A variable set in the environment overrides `.env`.
+4. The pre-commit check, which refuses commits containing tokens, API keys or private IP addresses:
+   ```bash
+   git config core.hooksPath .githooks
+   scripts/check-secrets.sh --all
+   ```
+
+ `push` deploys the committed HEAD only, backs up the server copy, runs `ha core check` (rolling back on failure) and reloads.

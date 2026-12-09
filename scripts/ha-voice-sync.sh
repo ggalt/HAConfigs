@@ -14,14 +14,15 @@
 # on its own, with its own marker; custom_templates/ and packages/ go first because the
 # automations import macros and call services they define.
 #
-# Requirements: `Host ha` in ~/.ssh/config with key access to the Terminal & SSH add-on.
-# Optional: a long-lived HA access token in ~/.config/ha-voice-sync/token (chmod 600)
-# so push can reload; without it you're told to reload by hand.
+# Settings come from .env (see .env.example): HA_SSH_HOST, key access to the Terminal &
+# SSH add-on; HA_URL; and optionally HA_TOKEN_FILE, a long-lived HA access token
+# (chmod 600) so push can reload; without it you're told to reload by hand.
 set -euo pipefail
 
-SSH_HOST="${HA_SSH_HOST:-ha}"
-HA_URL="${HA_URL:-http://homeassistant.local:8123}"
-TOKEN_FILE="${HA_TOKEN_FILE:-$HOME/.config/ha-voice-sync/token}"
+. "$(dirname "$0")/localenv.sh"
+require_env HA_SSH_HOST HA_URL
+SSH_HOST="$HA_SSH_HOST"
+TOKEN_FILE="${HA_TOKEN_FILE:-}"
 KEEP_BACKUPS=10
 MARKER=".deployed-commit"     # inside REMOTE_DIR; HA only loads *.yaml
 SETS=(custom_templates packages voice_commands custom_sentences)
@@ -243,7 +244,7 @@ cmd_push() {
     [[ "$code" == "200" ]] && info "Reloaded ($RELOAD)." \
       || echo "WARNING: $RELOAD returned HTTP $code. Reload by hand (Developer Tools > $RELOAD_HINT)." >&2
   else
-    echo "NOTE: no token at $TOKEN_FILE. Reload by hand: Developer Tools > $RELOAD_HINT."
+    echo "NOTE: no token (HA_TOKEN_FILE in .env). Reload by hand: Developer Tools > $RELOAD_HINT."
   fi
 }
 
