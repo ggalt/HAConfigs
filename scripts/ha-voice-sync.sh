@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Sync custom_templates/, voice_commands/ and custom_sentences/ (git = source of truth)
-# with Home Assistant.
+# Sync custom_templates/, packages/, voice_commands/ and custom_sentences/ (git = source
+# of truth) with Home Assistant.
 #
 #   scripts/ha-voice-sync.sh status          what's deployed vs. HEAD, and any drift
 #   scripts/ha-voice-sync.sh pull            show how the server differs from local files
@@ -9,9 +9,10 @@
 #
 # push deploys the *committed* HEAD version (never uncommitted edits), refuses if the
 # server was edited since the last push (unless --force), backs up the server copy,
-# runs `ha core check` (rolling back on failure), then reloads custom templates,
-# automations or conversation sentences. Each folder is synced on its own, with its
-# own marker; custom_templates/ goes first because the automations import it.
+# runs `ha core check` (rolling back on failure), then reloads custom templates, all
+# YAML config (packages), automations or conversation sentences. Each folder is synced
+# on its own, with its own marker; custom_templates/ and packages/ go first because the
+# automations import macros and call services they define.
 #
 # Requirements: `Host ha` in ~/.ssh/config with key access to the Terminal & SSH add-on.
 # Optional: a long-lived HA access token in ~/.config/ha-voice-sync/token (chmod 600)
@@ -23,7 +24,7 @@ HA_URL="${HA_URL:-http://homeassistant.local:8123}"
 TOKEN_FILE="${HA_TOKEN_FILE:-$HOME/.config/ha-voice-sync/token}"
 KEEP_BACKUPS=10
 MARKER=".deployed-commit"     # inside REMOTE_DIR; HA only loads *.yaml
-SETS=(custom_templates voice_commands custom_sentences)
+SETS=(custom_templates packages voice_commands custom_sentences)
 
 REPO="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 TMP_ROOT="$(mktemp -d)"
@@ -41,6 +42,11 @@ use_set() {        # select the folder the functions below work on
       REMOTE_DIR="/root/config/custom_templates"
       REMOTE_BACKUPS="/root/config/custom_templates_backups"
       KIND=templates; RELOAD=homeassistant/reload_custom_templates; RELOAD_HINT="Actions > homeassistant.reload_custom_templates" ;;
+    packages)              # HA packages (homeassistant: packages: !include_dir_named packages)
+      REMOTE_DIR="/root/config/packages"
+      REMOTE_BACKUPS="/root/config/packages_backups"
+      # A package can hold any integration's YAML, so reload all of it.
+      KIND=packages; RELOAD=homeassistant/reload_all; RELOAD_HINT="YAML > All YAML configuration" ;;
     voice_commands)        # HA automations (conversation triggers)
       REMOTE_DIR="/root/config/automations/voice_commands"
       # Backups must live OUTSIDE automations/: !include_dir_merge_list is recursive
@@ -100,6 +106,10 @@ for f in sorted(root.rglob("*.yaml")):
         data = yaml.load(f.read_text(), Loader=L)
     except yaml.YAMLError as e:
         print(f"  {name}: YAML error: {e}"); bad += 1; continue
+    if kind == "packages":
+        if not isinstance(data, dict) or not all(isinstance(k, str) for k in data):
+            print(f"  {name}: a package must be a mapping of integration: config"); bad += 1
+        continue
     if kind == "sentences":
         if not isinstance(data, dict) or "language" not in data:
             print(f"  {name}: must be a mapping with 'language:'"); bad += 1

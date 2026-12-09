@@ -8,8 +8,9 @@ Home Assistant configuration that isn't tied to one device: voice commands, Assi
 
 - **`voice_commands/`** -- conversation-trigger automations, deployed to `/root/config/automations/voice_commands/`
 - **`custom_sentences/`** -- Assist custom sentences (`<lang>/*.yaml`) that add phrasings to HA's *built-in* intents, deployed to `/root/config/custom_sentences/`
+- **`packages/`** -- HA packages (YAML integration config, e.g. `rest_command:`), deployed to `/root/config/packages/` and loaded by `homeassistant: packages: !include_dir_named packages` in the server's `configuration.yaml`. Secrets go in the server's `secrets.yaml` via `!secret` (this repo is public)
 - **`custom_templates/`** -- HA custom Jinja macros (`*.jinja`) imported by the automations (`{% from 'music.jinja' import music_target %}`), deployed to `/root/config/custom_templates/`
-- **`scripts/ha-voice-sync.sh`** -- deploys the three folders to the HA server (see below)
+- **`scripts/ha-voice-sync.sh`** -- deploys the four folders to the HA server (see below)
 - **`scripts/fix-album-tags.py`** -- fixes ALBUMARTIST/album-title tags in the MP3 library (see its docstring)
 
 The ESPHome firmware for the Waveshare panel is a separate repo, `~/HAProjects/waveshare-esp32-p4-7b` (github.com/ggalt/waveshare-esp32-p4-7b). Device-side pieces those docs mention (e.g. its `timers.yaml`, the `player_entity` sensor, the Music display page) live there. These files were split out of it on 2026-12-09 with their git history; commits before that date also exist there under other hashes.
@@ -21,7 +22,7 @@ The server is Home Assistant at `homeassistant.local` (192.168.1.189), reached w
 `voice_commands/*.yaml` are HA automations (`trigger: platform: conversation`) that handle voice requests from any Assist satellite. HA loads them from `/root/config/automations/voice_commands/` via `automation: !include_dir_merge_list automations/` (recursive -- anything `.yaml` under `automations/` is loaded).
 
 - **Git is canonical.** Edit locally, commit, then deploy with `scripts/ha-voice-sync.sh push`. Never edit them on the server.
-- The script syncs three folders, each with its own marker, backups and reload, in this order: `custom_templates/` → `/root/config/custom_templates/` (`homeassistant.reload_custom_templates`), `voice_commands/` → `/root/config/automations/voice_commands/` (`automation.reload`) and `custom_sentences/` → `/root/config/custom_sentences/` (`conversation.reload`).
+- The script syncs four folders, each with its own marker, backups and reload, in this order: `custom_templates/` → `/root/config/custom_templates/` (`homeassistant.reload_custom_templates`), `packages/` → `/root/config/packages/` (`homeassistant.reload_all`, since a package can hold any integration), `voice_commands/` → `/root/config/automations/voice_commands/` (`automation.reload`) and `custom_sentences/` → `/root/config/custom_sentences/` (`conversation.reload`).
 - `scripts/ha-voice-sync.sh status` -- deployed commit vs. HEAD, and server drift
 - `scripts/ha-voice-sync.sh pull [--apply]` -- diff (or copy) the server's files into the local folders
 - `push` deploys the committed HEAD only (refuses with uncommitted changes in either folder), refuses if the server changed since the last push (`--force` overrides), backs up to `/root/config/<folder>_backups/` (outside `automations/` so backups aren't loaded), runs `ha core check` with automatic rollback, records the commit in `<remote dir>/.deployed-commit`, and reloads.
@@ -38,6 +39,7 @@ Since 2026-12-09 both satellites (Kitchen Echo and Waveshare panel) use the pipe
 - A new automation or custom sentence takes its phrasing away from the LLM, so a broad wildcard (`{anything}`) can swallow general questions.
 - A mis-heard command that matches nothing now reaches the LLM instead of "Sorry, I couldn't understand that". The agent has no device access and is told to answer "I didn't catch that".
 - Rollback per satellite: set its `select.*_assistant` back to `Local`.
+- **Explicit web search** (`voice_commands/web_search.yaml`): "search the web / the internet / online for X", "check the web for X", "look up X", "google X". It calls `rest_command.web_search` (`packages/web_search.yaml`, token = `search_service_auth` in the server's `secrets.yaml`) directly, without the LLM agent, and speaks its `message`. It still answers from the top result if Groq is down. Don't add a bare "search for {query}": `music_search.yaml` has "search [those] [albums] for {term}".
 
 ### Voice timers (`timers.yaml`, `custom_sentences/en/timers.yaml`)
 

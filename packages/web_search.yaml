@@ -1,0 +1,13 @@
+# Web search through the voice assistant's search service (SearXNG + Groq summary)
+# on 192.168.1.11; see ~/HAProjects/voice-assistant-llm. Used by
+# voice_commands/web_search.yaml. The bearer token is in the server's secrets.yaml
+# (search_service_auth: "Bearer <SEARCH_TOKEN>"): never put it here, this repo is public.
+rest_command:
+  web_search:
+    url: http://192.168.1.11:8765/search
+    method: POST
+    headers:
+      Authorization: !secret search_service_auth
+    content_type: application/json
+    payload: '{{ {"query": query} | tojson }}'
+    timeout: 30

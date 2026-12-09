@@ -1,0 +1,30 @@
+# ##################################################
+# Voice: Search the web
+# Explicit web search: "search the web for ...", "look up ...". Calls the search
+# service directly (packages/web_search.yaml), so it doesn't go through the LLM
+# agent and still answers (from the top result) if Groq is down. Questions that
+# don't use these phrasings reach the LLM agent, which searches when it needs to.
+# Don't add a bare "search for {query}": music_search.yaml has
+# "search [those] [albums] for {term}".
+# ##################################################
+- id: "voice_web_search"
+  alias: "Voice: Search the web"
+  trigger:
+    - platform: conversation
+      command:
+        - "search (the web|the internet|online) for {query}"
+        - "check (the web|the internet|online) for {query}"
+        - "(look up|google) {query}"
+  action:
+    - action: rest_command.web_search
+      data:
+        query: "{{ trigger.slots.query | trim }}"
+      response_variable: result
+      continue_on_error: true
+    - set_conversation_response: >
+        {% if result is defined and result.status in (200, 502)
+              and result.content is mapping and result.content.message %}
+          {{ result.content.message }}
+        {% else %}
+          Sorry, web search isn't working right now.
+        {% endif %}
