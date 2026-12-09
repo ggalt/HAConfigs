@@ -63,3 +63,7 @@ One-time setup:
    ```
 
  `push` deploys the committed HEAD only, backs up the server copy, runs `ha core check` (rolling back on failure) and reloads.
+
+## License
+
+MIT; see [LICENSE](LICENSE).
