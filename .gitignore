@@ -1,0 +1,9 @@
+# Secrets and Claude Code session data
+secrets.yaml
+.claude/
+
+# Python bytecode, editor and backup files
+__pycache__/
+*.swp
+*~
+*.bak

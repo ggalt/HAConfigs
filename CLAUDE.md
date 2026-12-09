@@ -1,0 +1,85 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Project Overview
+
+Home Assistant configuration that isn't tied to one device: voice commands, Assist custom sentences, Jinja macros, and helper scripts. It serves every voice satellite in the house (the Waveshare ESP32-P4 panel, the Kitchen Echo / HA Voice PE, ...).
+
+- **`voice_commands/`** -- conversation-trigger automations, deployed to `/root/config/automations/voice_commands/`
+- **`custom_sentences/`** -- Assist custom sentences (`<lang>/*.yaml`) that add phrasings to HA's *built-in* intents, deployed to `/root/config/custom_sentences/`
+- **`custom_templates/`** -- HA custom Jinja macros (`*.jinja`) imported by the automations (`{% from 'music.jinja' import music_target %}`), deployed to `/root/config/custom_templates/`
+- **`scripts/ha-voice-sync.sh`** -- deploys the three folders to the HA server (see below)
+- **`scripts/fix-album-tags.py`** -- fixes ALBUMARTIST/album-title tags in the MP3 library (see its docstring)
+
+The ESPHome firmware for the Waveshare panel is a separate repo, `~/HAProjects/waveshare-esp32-p4-7b` (github.com/ggalt/waveshare-esp32-p4-7b). Device-side pieces those docs mention (e.g. its `timers.yaml`, the `player_entity` sensor, the Music display page) live there. These files were split out of it on 2026-12-09 with their git history; commits before that date also exist there under other hashes.
+
+The server is Home Assistant at `homeassistant.local` (192.168.1.189), reached with `ssh ha`. Never commit tokens or `secrets.yaml`: this repo is public.
+
+## Voice Commands
+
+`voice_commands/*.yaml` are HA automations (`trigger: platform: conversation`) that handle voice requests from any Assist satellite. HA loads them from `/root/config/automations/voice_commands/` via `automation: !include_dir_merge_list automations/` (recursive -- anything `.yaml` under `automations/` is loaded).
+
+- **Git is canonical.** Edit locally, commit, then deploy with `scripts/ha-voice-sync.sh push`. Never edit them on the server.
+- The script syncs three folders, each with its own marker, backups and reload, in this order: `custom_templates/` → `/root/config/custom_templates/` (`homeassistant.reload_custom_templates`), `voice_commands/` → `/root/config/automations/voice_commands/` (`automation.reload`) and `custom_sentences/` → `/root/config/custom_sentences/` (`conversation.reload`).
+- `scripts/ha-voice-sync.sh status` -- deployed commit vs. HEAD, and server drift
+- `scripts/ha-voice-sync.sh pull [--apply]` -- diff (or copy) the server's files into the local folders
+- `push` deploys the committed HEAD only (refuses with uncommitted changes in either folder), refuses if the server changed since the last push (`--force` overrides), backs up to `/root/config/<folder>_backups/` (outside `automations/` so backups aren't loaded), runs `ha core check` with automatic rollback, records the commit in `<remote dir>/.deployed-commit`, and reloads.
+- **Automation vs. custom sentence:** a conversation-trigger automation *overrides* any built-in intent its sentence matches, and can't see device-scoped state like voice timers. To add phrasings or change the reply of a built-in intent, use `custom_sentences/` instead.
+- Each `voice_commands/` file is a YAML list of automations; every entry needs a unique `id:` (the script warns if missing).
+- Access: `ssh ha` (`~/.ssh/config`) → HA "Terminal & SSH" add-on at `homeassistant.local` (192.168.1.189). The SSH key has a passphrase -- if ssh fails with `Permission denied (publickey)`, the user must run `ssh-add` in their own terminal.
+- The automation reload needs a long-lived HA token in `~/.config/ha-voice-sync/token` (the add-on's own token can't call the Core API); without it, reload by hand in Developer Tools → YAML → Automations.
+- **Test a command without the device:** `POST /api/conversation/process` with `{"text": "...", "language": "en"}` and the token above returns the spoken reply. Commands that add or check off items change the user's real lists -- only test read-only ones unless asked.
+
+### Voice timers (`timers.yaml`, `custom_sentences/en/timers.yaml`)
+
+Voice timers are HA's **built-in Assist timers** (`HassStartTimer`, `HassCancelTimer`, `HassTimerStatus`, ...), not `timer.*` helper entities. HA keeps them per satellite (in memory -- lost on HA restart) and sends start/update/cancel/finish events to the device that set them; the `voice_assistant: on_timer_*` triggers in `timers.yaml` are what advertise timer support. The alarm announces finished timers by name ("Your pizza and pasta timers have finished") via `tts.speak`, and saying the wake word dismisses it.
+
+- Built-in sentences: "set a [pizza] timer for 5 minutes", "cancel the pizza timer", "cancel all timers", "pause/resume timer", "add 5 minutes to the pizza timer", "timer status", "how much time is left on the pizza timer". Built-in "timer status" only reports the timer that finishes first.
+- Built-in `HassStartTimer` only takes a name as "timer named/called X for 5 minutes" or "5 minute timer for X"; for "set an apple timer for 5 minutes" it silently drops the name. `custom_sentences/en/timers.yaml` adds that form (article required, so the unnamed "set a timer for..." still goes to the built-ins). Custom sentences can use the built-in lists (`{timer_minutes:minutes}`) and expansion rules (`<timer_set>`).
+- `custom_sentences/en/timers.yaml` also adds "what timers do I have", "list my timers", "do I have any timers", "how many timers are running", ... to `HassTimerStatus` with a `list_timers` response that names every timer and its time left.
+- Never add a conversation-trigger automation for timer sentences: it would override the built-in intent.
+- **Check sentence matching without running anything:** websocket `conversation/agent/homeassistant/debug` with `{"sentences": [...], "language": "en"}` returns the matched intent, slots and `source` (`custom`/`builtin`) for each sentence.
+- **Testing:** `POST /api/conversation/process` with `"device_id"` = the satellite's device (`{{ device_id('assist_satellite.waveshare_esp32_p4_wifi6_touch_lcd_7b_assist_satellite') }}`) runs timer commands as that device. Status queries are read-only; starting a timer will ring on the real device.
+
+### AnyList commands (`voice_commands/anylist_commands.yaml`)
+
+AnyList lists are to-do entities from HA's **built-in `any_list` integration**, driven with `todo.*` actions (`add_item`, `get_items`, `update_item` with `status: completed` = checked off in AnyList). The old custom `anylist` integration (kevdliu, `anylist.*` actions) is defunct -- don't use it.
+
+| Command | Sentences (`{list_name}` optional) |
+|---|---|
+| Add | `add {item} to (the\|my) [{list_name}] list`, `put {item} on ...` |
+| Read unchecked items | `what's on / what is on / read (the\|my) [{list_name}] list` |
+| Check off | `(remove\|delete) {item} from ...`, `(check\|cross\|take) {item} off ...`, `(check\|cross) off {item} (from\|on) ...` |
+| List the lists | `what lists do I have`, `what are my lists`, `(list\|name\|read) [all] [of] my lists`, ... |
+
+- No list name (or "shopping") = default list `todo.alexa_shopping_list_2` ("Alexa Shopping List"). The other lists are Cabin Shopping List, Hardware, Penzey's, Pittsfield Groceries, Twain Harte Hardware and Twain Harte To Do (entity ids end in `_2`).
+- **Spoken name → entity map** is the `anylist_lists` YAML anchor in the first automation, reused by the others via `*anylist_lists`. Keys are normalized spoken names (lowercase, letters/spaces; the `anylist_resolve` step also fixes STT variants -- "Twain Harte" is heard as "Twayne Hart"/"Twin Heart"/"Twainheart", Penzey's as "Penzies"/"Pansy's", etc. -- one regex per name; also "grocery", "todo", hyphens). To add a list or alias, add one line there.
+- Each command handles both the default and named-list sentences in **one automation**. Don't split named lists into separate automations: `{list_name}` is a wildcard, so it would also match "the shopping list" and two automations would compete.
+- "List the lists" reads lists from `integration_entities('any_list')`, so new AnyList lists appear there automatically (by friendly name) before they're added to the map.
+- Item cleanup: trailing punctuation and a leading "the/some/a/an" are stripped; added items are capitalized; check-off matches case-insensitively against unchecked items.
+
+### Music commands (`music_search.yaml`, `music_streaming.yaml`, `music_playback.yaml`)
+
+Music plays on the **speaking device's music target**, from `music_target(trigger.device_id)` in `custom_templates/music.jinja`. Every music automation starts with `music: "{% from 'music.jinja' import music_target %}{{ music_target(trigger.device_id) }}"` and `player_entity: "{{ music.player }}"`, then branches on `music.backend` where the systems differ.
+
+| Device (HA device name) | Backend | Player | Screen (`display`) |
+|---|---|---|---|
+| Waveshare ESP32-P4 Touch LCD 7B | `lms` | `sensor.waveshare_esp32_p4_touch_lcd_7b_player_entity` (`media_player.picoreplayer_5`, "Office") | `select.office_waveshare_..._display_page` |
+| Kitchen Echo (HA Voice PE) | `ma` | `media_player.kitchen_echo` (Music Assistant, Sendspin) | none |
+
+- **Add a device:** one row in the `devices` map in `music_target` (key = device name lowercased, spaces/hyphens → `_`). An unlisted device that publishes `sensor.<name>_player_entity` is treated as `lms`. With no player, or an unavailable one, `music.error` is a sentence that each automation speaks and stops (`*need_player`).
+- **`lms`** (Lyrion, server `input_text.lms_server_ip` = 192.168.1.10:9000): `squeezebox.call_query` / `call_method`, LMS album ids, favorites radio, Pandora (Pyrrha), LMS mixer volume.
+- **`ma`** (Music Assistant): `music_assistant.search` (needs `config_entry_id` = `music.config_entry`; `response_variable`, results in `.albums` / `.artists` / `.radio` with `uri`, `name`, `artists[].name`) and `music_assistant.play_media` with the `uri`; volume/mute via `media_player.*`; radio searches TuneIn. **Pandora on MA** comes from MA's Pandora provider (added 2026-12-08): it syncs the user's stations into MA's library radio (`music_assistant.get_library` `media_type: radio`, ~244 items, plus TuneIn favourites like WAMU), which `voice_play_pandora` ranks like the Pyrrha list and plays with `play_media` (`media_type: radio`); a playing Pandora station shows `media_content_id: pandora--…://radio/…`. The streaming test is Lyrion-only. "Show albums" needs the panel's screen (its popup queries LMS), so other devices are told to say "list albums by ...".
+- **MA's "Various Artists" problem:** Music Assistant credits every album without an ALBUMARTIST tag to "Various Artists" (295 of 740 albums, e.g. Pink Floyd's *Meddle*; LMS falls back to the track artist and has only 21 real compilations). So "albums by an artist" on MA must search `media_type: [album, track]` (limit 500) and merge both with `albums_by` (album artist **or** track artist); searching albums alone finds ~half. Adding ALBUMARTIST tags to the files and rescanning MA would fix it at the source.
+- **MA album titles:** MA moves edition suffixes into a separate `version` field ("Wish You Were Here" + "50th Anniversary Commemorative Edition"), and untagged albums can end up with identical titles (Pink Floyd's "The Dark Side Of The Moon - Live At Wembley 1974" is a second "The Dark Side Of The Moon", credited to Various Artists). So `pick_album` matches on name + version (`_full_name`), breaks ties in favour of a real album artist (not Various Artists, not found only through tracks), and the MA title search retries on the first three words when a long title finds nothing.
+- Transport (skip, pause, stop, resume, current song) is `media_player.*` for both. The panel's Music page is selected only when `music.display` is set (`*show_music_page`).
+- `input_text.last_album_search_ids` (max 255 chars) holds the last numbered album list: LMS ids, or `ma:` + Music Assistant library album numbers (`library://album/<n>`). "Play number N" refuses a list made on the other backend.
+- `music_target` and the pickers return JSON; keep values strings/numbers (a JSON `true`/`null` makes HA keep the result as a plain string).
+- **Fallback:** the LMS-only version is git tag `music-lms-only`. To go back: `git checkout music-lms-only -- voice_commands/music_*.yaml`, commit, push (the unused `custom_templates/music.jinja` can stay).
+- **Never take the first search hit** (LMS or MA). Both searches are substring-based ("Dark Side of the Moon" also returns "Dark Side of the Moon Bounce"). Fetch many results and rank with `pick_album` / `pick_artist` in `music.jinja` (they read both result shapes): exact > starts with > contains, on normalized names (lowercase, punctuation stripped, leading "the" ignored), ties to the shortest.
+- **Play album** (`voice_play_album_by_title`) is one automation for "play the album X" and "X by Y" (both sentences can match "X by Y"): artist-filtered search first (whole-word artist match), then the whole phrase as a title, then an exact title by anyone. It replies when nothing is found.
+- **Pandora** (`voice_play_pandora`; Lyrion's Pyrrha plugin with 250 stations on `lms`, MA's library radio on `ma`) adds a sound-alike fallback (consonant skeleton) because STT misspells artist names ("Bob Sager" → "Bob Seger Radio"). It only plays existing stations.
+- **Debugging voice failures:** the Assist pipeline debug log (websocket `assist_pipeline/pipeline_debug/list` / `get`) shows what STT heard and the reply; automation traces (`trace/list` / `trace/get`, last 5 runs only) show slots and variables. Ask the user to report failures promptly.
+- **Testing without playing:** run an automation's action steps over the websocket `execute_script` command with a stubbed `trigger.slots` and `trigger.device_id` (picks the backend), dropping the play step (`call_method` / `music_assistant.play_media`) and the display-page `select_option`, and return the chosen item with `stop` + `response_variable`. `call_query` and `music_assistant.search` only read.
+
