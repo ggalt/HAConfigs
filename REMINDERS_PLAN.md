@@ -1,7 +1,7 @@
 # Voice reminders: plan
 
 Goal: Alexa-style reminders on the Home Assistant voice satellites (Kitchen Echo,
-Waveshare panel). Plan written 2026-12-11. Phases 0, 1, 2 and 3 done the same day; Phase 4 is next.
+Waveshare panel). Plan written 2026-12-11. Phases 0 to 4 done the same day; Phase 5 is next.
 
 ## 1. Decisions (2026-12-11)
 
@@ -177,7 +177,9 @@ voice ──▶ voice_commands/reminders.yaml (conversation triggers, local)
 - After a restart, Home Tasks skips missed reminders. The catch-up announces those due in the last 70 minutes and completes every older overdue repeating task, which moves it to its next future occurrence (due-anchored: missed slots are skipped).
 
 ### Phase 4: Snooze
-- [ ] The announcement stores the title and satellite in the `input_text` helpers. "Remind me again in N minutes" or "snooze [for N minutes]" within 30 minutes adds a one-off reminder for N minutes from now (default 10) on the same satellite. If none went off in that time: "There's no reminder to snooze."
+- [x] The announcement stores the title, satellite and time (`input_text.reminder_last_title` / `_satellite` / `_at`). "snooze [it] [for 20 minutes]" (`voice_snooze_reminder`) or "remind me again [in an hour | later | at 5 pm]" (`voice_set_reminder`, a request starting with "again") within 30 minutes adds a one-off reminder, 10 minutes from now by default, via `script.reminder_snooze`. It goes to the satellite that heard "snooze", else the one where the reminder went off. If none went off in that time: "There's no reminder to snooze."
+- [x] Snoozed tasks carry `snoozed: yes` in their notes; a second snooze removes the first one's pending reminder (no stacked copies).
+- [ ] Not done: "snooze" while the reminder is still being said (the satellite isn't listening then; say the wake word first).
 
 ### Phase 5: "When I get home"
 - [ ] The sentence creates a task with no due date, tagged `on_arrival`.
