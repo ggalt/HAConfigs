@@ -41,6 +41,10 @@ Since 2026-12-09 both satellites (Kitchen Echo and Waveshare panel) use the pipe
 - Rollback per satellite: set its `select.*_assistant` back to `Local`.
 - **Explicit web search** (`voice_commands/web_search.yaml`): "search the web / the internet / online for X", "check the web for X", "look up X", "google X". It calls `rest_command.web_search` (`packages/web_search.yaml`; URL and token = `web_search_url` / `search_service_auth` in the server's `secrets.yaml`) directly, without the LLM agent, and speaks its `message`. It still answers from the top result if Groq is down. Don't add a bare "search for {query}": `music_search.yaml` has "search [those] [albums] for {term}".
 
+### Voice reminders (planned)
+
+`REMINDERS_PLAN.md` has the design, decisions and phases for Alexa-style reminders: Home Tasks (Marketplace) as the store and scheduler, with our own conversation triggers and announcement automation. Not built yet; keep its checkboxes current.
+
 ### Voice timers (`timers.yaml`, `custom_sentences/en/timers.yaml`)
 
 Voice timers are HA's **built-in Assist timers** (`HassStartTimer`, `HassCancelTimer`, `HassTimerStatus`, ...), not `timer.*` helper entities. HA keeps them per satellite (in memory -- lost on HA restart) and sends start/update/cancel/finish events to the device that set them; the `voice_assistant: on_timer_*` triggers in `timers.yaml` are what advertise timer support. The alarm announces finished timers by name ("Your pizza and pasta timers have finished") via `tts.speak`, and saying the wake word dismisses it.
