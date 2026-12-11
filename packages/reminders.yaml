@@ -180,8 +180,10 @@ automation:
     alias: "Reminder: catch up after a restart"
     description: >-
       Home Tasks silently skips a reminder whose moment passed while Home
-      Assistant was down. Two minutes after a start, say the one-off reminders
-      that fell due in the last 70 minutes and are still open.
+      Assistant was down. Two minutes after a start, say the reminders that
+      fell due in the last 70 minutes and are still open, and complete every
+      overdue repeating one (one completion moves it to its next future
+      occurrence), so a series never stalls on a missed day.
     mode: single
     triggers:
       - trigger: homeassistant
@@ -200,9 +202,15 @@ automation:
           hi: "{{ now().strftime('%Y-%m-%d %H:%M') }}"
           missed: >-
             {% set ns = namespace(l=[]) %}
-            {% for t in open_tasks.tasks | default([]) if t.due_time and not t.recurrence_enabled %}
+            {% for t in open_tasks.tasks | default([]) if t.due_time %}
               {% set due = t.due_date ~ ' ' ~ t.due_time %}
               {% if lo <= due <= hi %}{% set ns.l = ns.l + [t] %}{% endif %}
+            {% endfor %}
+            {{ ns.l }}
+          stale: >-
+            {% set ns = namespace(l=[]) %}
+            {% for t in open_tasks.tasks | default([]) if t.due_time and t.recurrence_enabled %}
+              {% if (t.due_date ~ ' ' ~ t.due_time) < lo %}{% set ns.l = ns.l + [t.id] %}{% endif %}
             {% endfor %}
             {{ ns.l }}
       - repeat:
@@ -219,3 +227,10 @@ automation:
               data:
                 list_name: Reminders
                 task_id: "{{ repeat.item.id }}"
+      - repeat:
+          for_each: "{{ stale }}"
+          sequence:
+            - action: home_tasks.complete_task
+              data:
+                list_name: Reminders
+                task_id: "{{ repeat.item }}"

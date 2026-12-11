@@ -31,14 +31,14 @@
           then:
             - set_conversation_response: "{{ r.error }}"
           else:
+            # A repeating reminder adds r.rec, the recurrence_* fields, and keeps
+            # how it repeats in its notes for listing ("repeat: every Sunday at 9 PM").
             - action: home_tasks.add_task
-              data:
-                list_name: Reminders
-                title: "{{ r.task[:1] | upper ~ r.task[1:] }}"
-                due_date: "{{ r.date }}"
-                due_time: "{{ r.time }}"
-                reminders: "0"
-                notes: "satellite: {{ satellite }}"
+              data: >-
+                {{ dict({'list_name': 'Reminders', 'title': r.task[:1] | upper ~ r.task[1:],
+                         'due_date': r.date, 'due_time': r.time, 'reminders': '0',
+                         'notes': 'satellite: ' ~ satellite ~ ('\nrepeat: ' ~ r.repeat if r.repeat else '')},
+                        **r.rec) }}
             - set_conversation_response: "Okay, I'll remind you to {{ r.task }} {{ r.say }}."
 
 # ##################################################
@@ -82,7 +82,7 @@
     - action: home_tasks.get_tasks
       data:
         list_name: Reminders
-        status: open
+        status: all
       response_variable: open_tasks
     - set_conversation_response: >-
         {% from 'reminders.jinja' import reminder_list_text %}{{ reminder_list_text(open_tasks.tasks, trigger.id) }}
@@ -99,7 +99,7 @@
     - action: home_tasks.get_tasks
       data:
         list_name: Reminders
-        status: open
+        status: all
       response_variable: open_tasks
     - variables:
         name: "{{ trigger.slots.name | default('') | trim | regex_replace('[.!?,]+$', '') }}"
@@ -121,6 +121,14 @@
           sequence:
             - variables:
                 t: "{{ f.matches[0] if f.matches else upcoming[0] }}"
+            # Home Tasks won't remove a repeating task: switch its repeat off first
+            - if: "{{ t.rec == 1 }}"
+              then:
+                - action: home_tasks.update_task
+                  data:
+                    list_name: Reminders
+                    task_id: "{{ t.id }}"
+                    recurrence_enabled: false
             - action: todo.remove_item
               target:
                 entity_id: todo.reminders
@@ -172,10 +180,19 @@
         - action: home_tasks.get_tasks
           data:
             list_name: Reminders
-            status: open
+            status: all
           response_variable: open_tasks
         - variables:
             ids: "{{ open_tasks.tasks | map(attribute='id') | list }}"
+            rec_ids: "{{ open_tasks.tasks | selectattr('recurrence_enabled') | map(attribute='id') | list }}"
+        - repeat:
+            for_each: "{{ rec_ids }}"
+            sequence:
+              - action: home_tasks.update_task
+                data:
+                  list_name: Reminders
+                  task_id: "{{ repeat.item }}"
+                  recurrence_enabled: false
         - if: "{{ ids | length > 0 }}"
           then:
             - action: todo.remove_item
@@ -199,7 +216,7 @@
     - action: home_tasks.get_tasks
       data:
         list_name: Reminders
-        status: open
+        status: all
       response_variable: open_tasks
     # "move the reminder to call the dentist to Friday" can match the first
     # sentence with name "the" and when "call the dentist to Friday": then
@@ -232,11 +249,31 @@
           then:
             - set_conversation_response: "{{ r.error }}"
           else:
-            - action: home_tasks.update_task
-              data:
-                list_name: Reminders
-                task_id: "{{ t.id }}"
-                due_date: "{{ r.date }}"
-                due_time: "{{ r.time }}"
-            - set_conversation_response: >-
-                Okay, your reminder to {{ t.title[:1] | lower ~ t.title[1:] }} is now {{ r.say }}.
+            - if: "{{ t.rec == 1 }}"
+              then:
+                # A repeating reminder keeps its days and takes the new time of
+                # day (from its next occurrence on); its notes say the new time.
+                - variables:
+                    clock: "{{ r.say.split(' at ')[-1] if ' at ' in r.say else '' }}"
+                    notes: >-
+                      {{ t.notes | regex_replace('(repeat: [^\n]*? at )[^,\n]+', '\\1' ~ clock) if clock else t.notes }}
+                - action: home_tasks.update_task
+                  data:
+                    list_name: Reminders
+                    task_id: "{{ t.id }}"
+                    due_date: "{{ r.date }}"
+                    due_time: "{{ r.time }}"
+                    recurrence_time: "{{ r.time }}"
+                    notes: "{{ notes }}"
+                - set_conversation_response: >-
+                    Okay, your reminder to {{ t.title[:1] | lower ~ t.title[1:] }} is now
+                    {{ notes | regex_findall('repeat: ([^\n]+)') | first | default(r.say) }}.
+              else:
+                - action: home_tasks.update_task
+                  data:
+                    list_name: Reminders
+                    task_id: "{{ t.id }}"
+                    due_date: "{{ r.date }}"
+                    due_time: "{{ r.time }}"
+                - set_conversation_response: >-
+                    Okay, your reminder to {{ t.title[:1] | lower ~ t.title[1:] }} is now {{ r.say }}.

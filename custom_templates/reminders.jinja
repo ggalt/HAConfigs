@@ -21,6 +21,14 @@
     'august', 'september', 'october', 'november', 'december'] -%}
 {%- set _MONTH = '(' ~ _MONTHS | join('|') ~ ')' -%}
 {%- set _POD = '(morning|afternoon|evening|night)' -%}
+{%- set _WDC = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] -%}
+{%- set _WDS = '(?:' ~ _WD | join('|') ~ ')s?' -%}
+{%- set _DAYLIST = _WDS ~ '(?:\s+(?:and\s+)?' ~ _WDS ~ ')*' -%}
+{%- set _PLURALS = '(?:' ~ _WD | join('|') ~ ')s(?:\s+(?:and\s+)?(?:' ~ _WD | join('|') ~ ')s)*' -%}
+{%- set _ORD = '(\d{1,2})(?:st|nd|rd|th)?' -%}
+{%- set _NTH = {'first': '1', '1st': '1', 'second': '2', '2nd': '2', 'third': '3', '3rd': '3',
+    'fourth': '4', '4th': '4', 'last': 'last'} -%}
+{%- set _RECWORDS = '\\b(every|each|everyday|daily|nightly|weekly|monthly|yearly|annually|weekdays|weekends|' ~ _WD | join('s|') ~ 's)\\b' -%}
 
 {%- macro _n(x) -%}{{ (x | float(0)) if x | regex_match('^\d') else _NUMS.get(x, 0) }}{%- endmacro -%}
 
@@ -35,8 +43,56 @@
              'wd:<0-6>:<next|plain>'/'md:<month>:<day>'
     ------------------------------------------------------------------ -#}
 {%- macro _clauses(t) -%}
-  {%- set ns = namespace(t=t | trim, rel=-1, rel_text='', h=-1, mi=0, ap='', pod='', day='') -%}
-  {%- for _ in range(5) -%}
+  {%- set ns = namespace(t=t | trim, rel=-1, rel_text='', h=-1, mi=0, ap='', pod='', day='',
+      rec='', rv=1, rdays=[], rdom='', rnth='', rann='', rpod='', end='') -%}
+  {%- set recurring = t | regex_search(_RECWORDS) -%}
+  {%- for _ in range(6) -%}
+    {#- end of a series: for 6 weeks / for the next 10 days / 5 times / until march 1st -#}
+    {%- if recurring and ns.end == '' -%}
+      {%- set m = ns.t | regex_findall('(?:^|\s)(for\s+(?:the\s+next\s+)?' ~ _NUM ~ '\s+(days?|weeks?|months?|years?))$') -%}
+      {%- if m -%}{%- set ns.end = 'dur:' ~ (_n(m[0][1]) | float | int) ~ ':' ~ m[0][2][0] -%}{%- else -%}
+      {%- set m = ns.t | regex_findall('(?:^|\s)((?:for\s+)?' ~ _NUM ~ '\s+times)$') -%}
+      {%- if m -%}{%- set ns.end = 'count:' ~ (_n(m[0][1]) | float | int) -%}{%- else -%}
+      {%- set m = ns.t | regex_findall('(?:^|\s)(until\s+(?:the\s+)?(?:' ~ _MONTH ~ '\s+(?:the\s+)?' ~ _ORD ~ '|' ~ _ORD ~ '\s+(?:of\s+)?' ~ _MONTH ~ '))$') -%}
+      {%- if m -%}{%- set ns.end = 'until:' ~ (_MONTHS.index(m[0][1] or m[0][4]) + 1) ~ ':' ~ (m[0][2] or m[0][3]) -%}
+      {%- endif -%}{%- endif -%}{%- endif -%}
+      {%- if m and ns.end -%}{%- set ns.t = ns.t[:ns.t | length - m[0][0] | length] | trim -%}{%- endif -%}
+    {%- endif -%}
+    {#- repeating: every day / every weekday / every monday and thursday / on mondays /
+        every other tuesday / every 3 days / every month / the 15th of every month /
+        the last day of every month / the first monday of every month /
+        every year on march 14 / every march 14th -#}
+    {%- if recurring and ns.rec == '' -%}
+      {%- set W = '(' ~ _WD | join('|') ~ ')' -%}
+      {%- set m = ns.t | regex_findall('(?:^|\s)((?:on\s+)?the\s+last\s+day\s+of\s+(?:every|each|the)\s+month)()$') -%}
+      {%- if m -%}{%- set ns.rec, ns.rdom = 'months', 'last' -%}{%- else -%}
+      {%- set m = ns.t | regex_findall('(?:^|\s)((?:on\s+)?the\s+' ~ _ORD ~ '\s+of\s+(?:every|each)\s+month|(?:every|each)\s+month\s+on\s+the\s+' ~ _ORD ~ '|monthly\s+on\s+the\s+' ~ _ORD ~ ')$') -%}
+      {%- if m -%}{%- set ns.rec, ns.rdom = 'months', (m[0][1] or m[0][2] or m[0][3]) | int | string -%}{%- else -%}
+      {%- set m = ns.t | regex_findall('(?:^|\s)((?:on\s+)?the\s+(first|second|third|fourth|last|1st|2nd|3rd|4th)\s+' ~ W ~ '\s+of\s+(?:every|each|the)\s+month)$') -%}
+      {%- if m -%}{%- set ns.rec, ns.rnth, ns.rdays = 'months', _NTH[m[0][1]], [_WDC[_WD.index(m[0][2])]] -%}{%- else -%}
+      {%- set m = ns.t | regex_findall('(?:^|\s)((?:every|each)\s+year\s+on\s+' ~ _MONTH ~ '\s+(?:the\s+)?' ~ _ORD ~ '|(?:every|each)\s+' ~ _MONTH ~ '\s+(?:the\s+)?' ~ _ORD ~ '|(?:on\s+)?' ~ _MONTH ~ '\s+(?:the\s+)?' ~ _ORD ~ '\s+(?:every|each)\s+year)$') -%}
+      {%- if m -%}{%- set ns.rec, ns.rann = 'years', (_MONTHS.index(m[0][1] or m[0][3] or m[0][5]) + 1) ~ '-' ~ (m[0][2] or m[0][4] or m[0][6]) | int -%}{%- else -%}
+      {%- set m = ns.t | regex_findall('(?:^|\s)((?:every|each|on)\s+week\s*days?)()$') -%}
+      {%- if m -%}{%- set ns.rec, ns.rdays = 'weeks', ['mon', 'tue', 'wed', 'thu', 'fri'] -%}{%- else -%}
+      {%- set m = ns.t | regex_findall('(?:^|\s)((?:every|each|on)\s+weekends?)()$') -%}
+      {%- if m -%}{%- set ns.rec, ns.rdays = 'weeks', ['sat', 'sun'] -%}{%- else -%}
+      {%- set m = ns.t | regex_findall('(?:^|\s)((?:every|each)\s+(other\s+)?(' ~ _DAYLIST ~ ')(?:\s+' ~ _POD ~ ')?|on\s+()(' ~ _PLURALS ~ '))$') -%}
+      {%- if m -%}
+        {%- set days = (m[0][2] or m[0][5]) | regex_findall(W) -%}
+        {%- set ns.rec, ns.rv, ns.rpod = 'weeks', (2 if m[0][1] else 1), m[0][3] -%}
+        {%- set ns.rdays = _WDC | select('in', days | map('regex_replace', '^(...).*$', '\\1') | list) | list -%}
+      {%- else -%}
+      {%- set m = ns.t | regex_findall('(?:^|\s)((?:every|each)\s+' ~ _POD ~ '|(nightly))$') -%}
+      {%- if m -%}{%- set ns.rec, ns.rpod = 'days', m[0][1] or 'night' -%}{%- else -%}
+      {%- set m = ns.t | regex_findall('(?:^|\s)(every\s*day|each\s+day|daily)()$') -%}
+      {%- if m -%}{%- set ns.rec = 'days' -%}{%- else -%}
+      {%- set m = ns.t | regex_findall('(?:^|\s)((?:every|each)\s+(other|\d+|two|three|four|five|six|seven|eight|nine|ten)\s+(days?|weeks?|months?|years?))$') -%}
+      {%- if m -%}{%- set ns.rec, ns.rv = {'d': 'days', 'w': 'weeks', 'm': 'months', 'y': 'years'}[m[0][2][0]], 2 if m[0][1] == 'other' else _n(m[0][1]) | float | int -%}{%- else -%}
+      {%- set m = ns.t | regex_findall('(?:^|\s)((?:every|each)\s+(week|month|year)|(weekly|monthly|yearly|annually))$') -%}
+      {%- if m -%}{%- set ns.rec = {'w': 'weeks', 'm': 'months', 'y': 'years', 'a': 'years'}[(m[0][1] or m[0][2])[0]] -%}
+      {%- endif -%}{%- endif -%}{%- endif -%}{%- endif -%}{%- endif -%}{%- endif -%}{%- endif -%}{%- endif -%}{%- endif -%}{%- endif -%}{%- endif -%}
+      {%- if m and ns.rec -%}{%- set ns.t = ns.t[:ns.t | length - m[0][0] | length] | trim -%}{%- endif -%}
+    {%- endif -%}
     {#- relative: in half an hour / in an hour and a half / in 2 and a half hours /
         in 1 hour and 20 minutes / in 20 minutes / in 3 days -#}
     {%- if ns.rel < 0 -%}
@@ -92,7 +148,8 @@
       {%- if m -%}
         {%- set ns.day = m[0][1] -%}{%- if m[0][2] and ns.pod == '' -%}{%- set ns.pod = m[0][2] -%}{%- endif -%}
       {%- else -%}
-      {%- set m = ns.t | regex_findall('(?:^|\s)((?:on\s+)?(?:(next|this|this\s+coming)\s+)?(' ~ _WD | join('|') ~ ')(?:\s+' ~ _POD ~ ')?)$') -%}
+      {#- not after every/each/other/and: those weekdays belong to a repeating reminder -#}
+      {%- set m = ns.t | regex_findall('(?:^|(?<!every)(?<!each)(?<!other)(?<!and)\s)((?:on\s+)?(?:(next|this|this\s+coming)\s+)?(' ~ _WD | join('|') ~ ')(?:\s+' ~ _POD ~ ')?)$') -%}
       {%- if m -%}
         {%- set ns.day = 'wd:' ~ _WD.index(m[0][2]) ~ ':' ~ ('next' if m[0][1] == 'next' else 'plain') -%}
         {%- if m[0][3] and ns.pod == '' -%}{%- set ns.pod = m[0][3] -%}{%- endif -%}
@@ -106,7 +163,8 @@
     {%- endif -%}
   {%- endfor -%}
   {{- {'rest': ns.t, 'rel': ns.rel, 'rel_text': ns.rel_text, 'h': ns.h, 'mi': ns.mi,
-       'ap': ns.ap, 'pod': ns.pod, 'day': ns.day} | tojson -}}
+       'ap': ns.ap, 'pod': ns.pod, 'day': ns.day, 'rec': ns.rec, 'rv': ns.rv, 'rdays': ns.rdays,
+       'rdom': ns.rdom, 'rnth': ns.rnth, 'rann': ns.rann, 'rpod': ns.rpod, 'end': ns.end} | tojson -}}
 {%- endmacro -%}
 
 {#- ------------------------------------------------------------------
@@ -123,6 +181,14 @@
     reminder_say_time(date, time, now_iso=''): "today at 5 PM",
     "tomorrow at 9:30 AM", "on Friday at noon", "on Friday, December 26 at 8 AM".
     ------------------------------------------------------------------ -#}
+{%- macro _clock(h, mi) -%}
+  {{- 'noon' if (h, mi) == (12, 0) else ('midnight' if (h, mi) == (0, 0) else
+      ((((h + 11) % 12 + 1) | string) ~ ((':%02d' | format(mi)) if mi else '') ~ (' PM' if h >= 12 else ' AM'))) -}}
+{%- endmacro -%}
+{%- macro _ordinal(d) -%}
+  {{- d ~ ('th' if 11 <= d % 100 <= 13 else {1: 'st', 2: 'nd', 3: 'rd'}.get(d % 10, 'th')) -}}
+{%- endmacro -%}
+
 {%- macro reminder_say_time(date, time, now_iso='') -%}
   {%- set n = as_datetime(now_iso) if now_iso else now() -%}
   {%- set d = as_datetime(date ~ 'T' ~ time ~ ':00') -%}
@@ -144,7 +210,13 @@
       error  '' or a sentence to speak (nothing is created then)
       task   the reminder, turned round to "you" ("take your pills")
       date   YYYY-MM-DD, time HH:MM (local)
-      say    when, as spoken back ("in 20 minutes", "tomorrow at 5 PM")
+      say    when, as spoken back ("in 20 minutes", "tomorrow at 5 PM",
+             "every Monday and Thursday at 7 PM")
+      rec    {} or the recurrence_* fields for home_tasks.add_task (anchored
+             on the due grid, reopening 1 minute early; see REMINDERS_PLAN.md)
+      repeat '' or how it repeats, in words (kept in the task's notes)
+      date/time of a repeating reminder are its first occurrence. Without
+      a time it is 9 AM; a bare hour follows the with-a-day rule below.
     now_iso pins "now" for tests.
     Rules: a bare hour without am/pm is the next one to come, but 12 and
     1-5 are always noon/PM ("at 7" said at 3 PM is 7 PM, said at 9 PM is
@@ -177,13 +249,125 @@
     {%- set c = {'rest': c.rest,
         'rel': l.rel if l.rel >= 0 else c.rel, 'rel_text': l.rel_text or c.rel_text,
         'h': l.h if l.h >= 0 else c.h, 'mi': l.mi if l.h >= 0 else c.mi, 'ap': l.ap if l.h >= 0 else c.ap,
-        'pod': l.pod or c.pod, 'day': l.day or c.day} -%}
+        'pod': l.pod or c.pod, 'day': l.day or c.day,
+        'rec': l.rec or c.rec, 'rv': l.rv if l.rec else c.rv, 'rdays': l.rdays or c.rdays,
+        'rdom': l.rdom or c.rdom, 'rnth': l.rnth or c.rnth, 'rann': l.rann or c.rann,
+        'rpod': l.rpod or c.rpod, 'end': l.end or c.end} -%}
   {%- endif -%}
   {%- set ns.task = _turn(c.rest) -%}
   {%- if ns.task == '' and not ns.err -%}{%- set ns.err = "Sorry, I didn't catch what to remind you about." -%}{%- endif -%}
   {%- set ns.due = none -%}
   {%- set ns.say = '' -%}
-  {%- if not ns.err and c.rel >= 0 -%}
+  {%- set ns.rec = {} -%}
+  {%- set ns.repeat = '' -%}
+  {%- if not ns.err and c.rec -%}
+    {#- ---- a repeating reminder ---- -#}
+    {%- set pod = c.pod or c.rpod -%}
+    {%- if c.rel >= 0 or c.day -%}
+      {%- set ns.err = "Sorry, a repeating reminder can't have a start day yet. Try: remind me to take out the trash every Sunday at 9 PM." -%}
+    {%- elif c.h >= 0 -%}
+      {%- set h = c.h -%}
+      {%- if c.ap == 'x' -%}{%- set ns.hm = (h, 0) -%}
+      {%- elif c.ap -%}
+        {%- if h < 1 or h > 12 or c.mi > 59 -%}{%- set ns.err = "Sorry, I didn't understand the time." -%}
+        {%- else -%}{%- set ns.hm = (h % 12 + (12 if c.ap == 'pm' else 0), c.mi) -%}{%- endif -%}
+      {%- elif h > 23 or c.mi > 59 -%}{%- set ns.err = "Sorry, I didn't understand the time." -%}
+      {%- elif h == 0 or h >= 13 -%}{%- set ns.hm = (h, c.mi) -%}
+      {%- elif pod == 'morning' -%}{%- set ns.hm = (h % 12, c.mi) -%}
+      {%- elif pod in ('afternoon', 'evening') or (pod == 'night' and h != 12) -%}{%- set ns.hm = (h % 12 + 12, c.mi) -%}
+      {%- elif pod == 'night' -%}{%- set ns.hm = (0, c.mi) -%}
+      {%- else -%}{%- set ns.hm = (h if 7 <= h <= 12 else h + 12, c.mi) -%}{%- endif -%}
+    {%- elif pod -%}
+      {%- set ns.hm = ({'morning': 9, 'afternoon': 15, 'evening': 18, 'night': 20}[pod], 0) -%}
+    {%- else -%}
+      {%- set ns.hm = (9, 0) -%}
+    {%- endif -%}
+    {%- if not ns.err -%}
+      {%- set at = n.replace(hour=ns.hm[0], minute=ns.hm[1], second=0, microsecond=0) -%}
+      {%- set ns.first = none -%}
+      {%- if c.rec == 'weeks' and c.rdays -%}
+        {%- for i in range(8) -%}
+          {%- set cand = at + timedelta(days=i) -%}
+          {%- if ns.first is none and _WDC[cand.weekday()] in c.rdays and cand > n -%}{%- set ns.first = cand -%}{%- endif -%}
+        {%- endfor -%}
+      {%- elif c.rec == 'months' and (c.rdom or c.rnth) -%}
+        {%- for i in range(3) -%}
+          {%- set y, mo = n.year + (n.month - 1 + i) // 12, (n.month - 1 + i) % 12 + 1 -%}
+          {%- set first_day = at.replace(year=y, month=mo, day=1) -%}
+          {%- set last = ((first_day + timedelta(days=32)).replace(day=1) - timedelta(days=1)).day -%}
+          {%- if c.rdom -%}
+            {%- set d = last if c.rdom == 'last' else [c.rdom | int, last] | min -%}
+          {%- else -%}
+            {%- set w = _WDC.index(c.rdays[0]) -%}
+            {%- if c.rnth == 'last' -%}
+              {%- set d = last - (first_day.replace(day=last).weekday() - w) % 7 -%}
+            {%- else -%}
+              {%- set d = 1 + (w - first_day.weekday()) % 7 + 7 * (c.rnth | int - 1) -%}
+            {%- endif -%}
+          {%- endif -%}
+          {%- set cand = first_day.replace(day=d) -%}
+          {%- if ns.first is none and cand > n -%}{%- set ns.first = cand -%}{%- endif -%}
+        {%- endfor -%}
+      {%- elif c.rec == 'years' and c.rann -%}
+        {%- set mo, dd = c.rann.split('-') | map('int') | list -%}
+        {%- for y in [n.year, n.year + 1] -%}
+          {%- set cand = as_datetime('%04d-%02d-%02d' | format(y, mo, dd), none) -%}
+          {%- if cand is not none -%}
+            {%- set cand = at.replace(year=y, month=mo, day=dd) -%}
+            {%- if ns.first is none and cand > n -%}{%- set ns.first = cand -%}{%- endif -%}
+          {%- endif -%}
+        {%- endfor -%}
+        {%- if ns.first is none -%}{%- set ns.err = "Sorry, that isn't a date I know." -%}{%- endif -%}
+      {%- else -%}
+        {%- set ns.first = at if at > n else at + timedelta(days=1) -%}
+      {%- endif -%}
+    {%- endif -%}
+    {%- if not ns.err -%}
+      {%- set ns.due = ns.first -%}
+      {%- set rec = {'recurrence_unit': c.rec, 'recurrence_value': c.rv, 'recurrence_anchor': 'due',
+          'recurrence_time': '%02d:%02d' | format(ns.hm[0], ns.hm[1]), 'recurrence_reopen_lead': 1} -%}
+      {%- if c.rdays -%}{%- set rec = dict(rec, recurrence_weekdays=c.rdays) -%}{%- endif -%}
+      {%- if c.rdom -%}{%- set rec = dict(rec, recurrence_day_of_month=c.rdom) -%}{%- endif -%}
+      {%- if c.rnth -%}{%- set rec = dict(rec, recurrence_nth_week=c.rnth) -%}{%- endif -%}
+      {%- if c.rann -%}{%- set rec = dict(rec, recurrence_anniversary='%02d-%02d' | format(*(c.rann.split('-') | map('int')))) -%}{%- endif -%}
+      {#- how it repeats, in words -#}
+      {%- set names = c.rdays | map('replace', 'mon', 'Monday') | map('replace', 'tue', 'Tuesday') | map('replace', 'wed', 'Wednesday')
+          | map('replace', 'thu', 'Thursday') | map('replace', 'fri', 'Friday') | map('replace', 'sat', 'Saturday') | map('replace', 'sun', 'Sunday') | list -%}
+      {%- set daylist = '' if not names else (names[0] if names | length == 1 else names[:-1] | join(', ') ~ ' and ' ~ names[-1]) -%}
+      {%- set units = {'days': 'day', 'weeks': 'week', 'months': 'month', 'years': 'year'} -%}
+      {%- if c.rec == 'weeks' and c.rdays == ['mon', 'tue', 'wed', 'thu', 'fri'] -%}{%- set how = 'every weekday' -%}
+      {%- elif c.rec == 'weeks' and c.rdays == ['sat', 'sun'] -%}{%- set how = 'every weekend' -%}
+      {%- elif c.rec == 'weeks' and c.rdays -%}{%- set how = ('every ' if c.rv == 1 else ('every other ' if c.rv == 2 else 'every ' ~ c.rv ~ ' weeks on ')) ~ daylist -%}
+      {%- elif c.rnth -%}{%- set how = 'on the ' ~ {'1': 'first', '2': 'second', '3': 'third', '4': 'fourth', 'last': 'last'}[c.rnth] ~ ' ' ~ daylist ~ ' of every month' -%}
+      {%- elif c.rdom -%}{%- set how = 'on the ' ~ ('last day' if c.rdom == 'last' else _ordinal(c.rdom | int)) ~ ' of every month' -%}
+      {%- elif c.rann -%}{%- set how = 'every year on ' ~ _MONTHS[(c.rann.split('-')[0] | int) - 1] | capitalize ~ ' ' ~ c.rann.split('-')[1] -%}
+      {%- else -%}{%- set how = 'every ' ~ (units[c.rec] if c.rv == 1 else ('other ' ~ units[c.rec] if c.rv == 2 else c.rv ~ ' ' ~ c.rec)) -%}
+      {%- endif -%}
+      {%- set how = how ~ ' at ' ~ _clock(ns.hm[0], ns.hm[1]) -%}
+      {#- the end of the series -#}
+      {%- if c.end.startswith('count:') -%}
+        {%- set rec = dict(rec, recurrence_max_count=c.end.split(':')[1] | int) -%}
+        {%- set how = how ~ ', ' ~ c.end.split(':')[1] ~ ' times' -%}
+      {%- elif c.end.startswith('dur:') -%}
+        {%- set k, u = c.end.split(':')[1] | int, c.end.split(':')[2] -%}
+        {%- set endd = ns.first + timedelta(days=(k * {'d': 1, 'w': 7, 'm': 30, 'y': 365}[u]) - 1) -%}
+        {%- set rec = dict(rec, recurrence_end_date=endd.strftime('%Y-%m-%d')) -%}
+        {%- set how = how ~ ', for ' ~ k ~ ' ' ~ {'d': 'day', 'w': 'week', 'm': 'month', 'y': 'year'}[u] ~ ('s' if k != 1 else '') -%}
+      {%- elif c.end.startswith('until:') -%}
+        {%- set mo, dd = c.end.split(':')[1] | int, c.end.split(':')[2] | int -%}
+        {%- set endd = as_datetime('%04d-%02d-%02d' | format(ns.first.year, mo, dd), none) -%}
+        {%- if endd is not none and endd.date() < ns.first.date() -%}{%- set endd = as_datetime('%04d-%02d-%02d' | format(ns.first.year + 1, mo, dd), none) -%}{%- endif -%}
+        {%- if endd is none -%}{%- set ns.err = "Sorry, that isn't a date I know." -%}
+        {%- else -%}
+          {%- set rec = dict(rec, recurrence_end_date=endd.strftime('%Y-%m-%d')) -%}
+          {%- set how = how ~ ', until ' ~ _MONTHS[mo - 1] | capitalize ~ ' ' ~ dd -%}
+        {%- endif -%}
+      {%- endif -%}
+      {%- set ns.rec = rec -%}
+      {%- set ns.repeat = how -%}
+      {%- set ns.say = how -%}
+    {%- endif -%}
+  {%- elif not ns.err and c.rel >= 0 -%}
     {%- if c.h >= 0 or c.day -%}{%- set ns.err = "Sorry, give me either a time or how long from now, not both." -%}
     {%- elif c.rel < 1 -%}{%- set ns.err = "Sorry, a reminder needs to be at least a minute away." -%}
     {%- else -%}
@@ -259,9 +443,9 @@
   {%- if not ns.err -%}
     {%- set date, time = ns.due.strftime('%Y-%m-%d'), ns.due.strftime('%H:%M') -%}
     {%- set say = ns.say or reminder_say_time(date, time, now_iso) -%}
-    {{- {'error': '', 'task': ns.task, 'date': date, 'time': time, 'say': say} | tojson -}}
+    {{- {'error': '', 'task': ns.task, 'date': date, 'time': time, 'say': say, 'rec': ns.rec, 'repeat': ns.repeat} | tojson -}}
   {%- else -%}
-    {{- {'error': ns.err, 'task': ns.task, 'date': '', 'time': '', 'say': ''} | tojson -}}
+    {{- {'error': ns.err, 'task': ns.task, 'date': '', 'time': '', 'say': '', 'rec': {}, 'repeat': ''} | tojson -}}
   {%- endif -%}
 {%- endmacro -%}
 
@@ -289,24 +473,31 @@
       items[:-1] | join(', ') ~ ', and ' ~ items[-1]) -}}
 {%- endmacro -%}
 
-{#- one reminder as spoken: "take out the trash today at 5 PM" -#}
-{%- macro reminder_describe(t, now_iso='') -%}
-  {{- (t.title[:1] | lower ~ t.title[1:]) ~ (' ' ~ reminder_say_time(t.due_date, t.due_time, now_iso) if t.due_date and t.due_time else '') -}}
+{#- one reminder as spoken: "take out the trash today at 5 PM"; a repeating one
+    "take your pills every day at 9 AM" (its notes' "repeat:" line), or with
+    next=true its next occurrence -#}
+{%- macro reminder_describe(t, now_iso='', next=false) -%}
+  {%- set rep = (t.notes | default('', true)) | regex_findall('repeat: ([^\n]+)') | first | default('') -%}
+  {{- (t.title[:1] | lower ~ t.title[1:]) ~ (' ' ~ rep if rep and not next else
+      (' ' ~ reminder_say_time(t.due_date, t.due_time, now_iso) if t.due_date and t.due_time else '')) -}}
 {%- endmacro -%}
 
-{#- open reminders still to come, soonest first -#}
+{#- reminders still to come, soonest first: open ones, and repeating ones
+    (Home Tasks keeps a repeating task completed until its next occurrence,
+    so call get_tasks with status: all) -#}
 {%- macro _upcoming(tasks, now_iso='') -%}
   {%- set n = as_datetime(now_iso) if now_iso else now() -%}
   {%- set nows = n.strftime('%Y-%m-%d %H:%M') -%}
   {%- set ns = namespace(l=[]) -%}
   {%- for t in tasks | default([]) | selectattr('due_date') | selectattr('due_time') | sort(attribute='due_date,due_time') -%}
-    {%- if (t.due_date ~ ' ' ~ t.due_time) >= nows -%}{%- set ns.l = ns.l + [t] -%}{%- endif -%}
+    {%- if (t.due_date ~ ' ' ~ t.due_time) >= nows and (not t.completed or t.recurrence_enabled) -%}{%- set ns.l = ns.l + [t] -%}{%- endif -%}
   {%- endfor -%}
   {{- ns.l | tojson -}}
 {%- endmacro -%}
 
 {#- ------------------------------------------------------------------
-    reminder_list_text(tasks, period, now_iso=''): the spoken answer to
+    reminder_list_text(tasks, period, now_iso=''): (tasks from get_tasks with
+    status: all) the spoken answer to
     "what are my reminders [today|tomorrow|this week]" (period ''/'today'/
     'tomorrow'/'week') and "what's my next reminder" (period 'next').
     Reads at most 5, then "and N more".
@@ -324,7 +515,7 @@
   {%- if not sel -%}
     {{- "You don't have any reminders" ~ when ~ "." -}}
   {%- elif period == 'next' -%}
-    {{- 'Your next reminder is to ' ~ reminder_describe(sel[0], now_iso) ~ '.' -}}
+    {{- 'Your next reminder is to ' ~ reminder_describe(sel[0], now_iso, true) ~ '.' -}}
   {%- else -%}
     {%- set ns = namespace(l=[]) -%}
     {%- for t in sel[:5] -%}{%- set ns.l = ns.l + [reminder_describe(t, now_iso)] -%}{%- endfor -%}
@@ -342,7 +533,7 @@
       three letters (so "dennist" finds "dentist") > any word but common verbs.
     "next" / "upcoming" mean the soonest one. Returns
       {'all': 1 if name means every reminder else 0,
-       'matches': [{'id', 'title', 'due_date', 'due_time', 'say'}]}
+       'matches': [{'id', 'title', 'due_date', 'due_time', 'say', 'rec', 'notes'}]}
     ------------------------------------------------------------------ -#}
 {%- macro reminder_find(name, tasks, now_iso='') -%}
   {%- set key = _key(name) -%}
@@ -370,7 +561,8 @@
   {%- set out = namespace(l=[]) -%}
   {%- for t in found -%}
     {%- set out.l = out.l + [{'id': t.id, 'title': t.title, 'due_date': t.due_date, 'due_time': t.due_time,
-        'say': reminder_describe(t, now_iso)}] -%}
+        'say': reminder_describe(t, now_iso), 'rec': 1 if t.recurrence_enabled else 0,
+        'notes': t.notes | default('', true)}] -%}
   {%- endfor -%}
   {{- {'all': 1 if key in ['all', 'all of', 'every', 'every one', 'everything'] else 0, 'matches': out.l} | tojson -}}
 {%- endmacro -%}
