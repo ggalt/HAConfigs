@@ -21,7 +21,10 @@ script:
       Say a reminder (a chime, then twice, 8 seconds apart) on the satellite that set it. If that
       one is unavailable, on another satellite. When nobody is home, or no
       satellite is available, push it to the phone instead.
-    mode: queued
+    # parallel: reminders due together on different satellites play at the
+    # same time instead of one after the other
+    mode: parallel
+    max: 10
     fields:
       message:
         description: The reminder, e.g. "take out the trash"
