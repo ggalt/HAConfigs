@@ -46,6 +46,11 @@ script:
           target: >-
             {{ satellite if satellite | default('') in usable else (usable | first | default('')) }}
           away: "{{ states('zone.home') | int(0) == 0 }}"
+          # Satellites whose announce doesn't play (it returns at once, silent):
+          # speak with tts.speak on their media player instead, as the panel's
+          # own timer alarm does (waveshare-esp32-p4-7b timers.yaml). No chime.
+          tts_players:
+            assist_satellite.waveshare_esp32_p4_wifi6_touch_lcd_7b_assist_satellite: media_player.waveshare_esp32_p4_wifi6_touch_lcd_7b_media_player
       - choose:
           - conditions: "{{ away or target == '' }}"
             sequence:
@@ -58,6 +63,24 @@ script:
                   name: Reminders
                   message: >-
                     "{{ message }}" sent to the phone ({{ 'nobody home' if away else 'no satellite available' }})
+          - conditions: "{{ target in tts_players }}"
+            sequence:
+              - action: tts.speak
+                target:
+                  entity_id: tts.piper
+                data:
+                  media_player_entity_id: "{{ tts_players[target] }}"
+                  # the "Local + LLM" pipeline's voice, so it sounds like the replies
+                  language: en_GB
+                  options:
+                    voice: en_GB-alba-medium
+                  message: "{{ lead }}: {{ message }}. {{ lead }}: {{ message }}."
+              - action: logbook.log
+                data:
+                  name: Reminders
+                  message: >-
+                    "{{ message }}" spoken on {{ state_attr(target, 'friendly_name') or target }}{{
+                    '' if target == satellite else ' (the satellite that set it was unavailable)' }}
         default:
           - action: assist_satellite.announce
             target:
