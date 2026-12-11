@@ -141,7 +141,11 @@ voice ──▶ voice_commands/reminders.yaml (conversation triggers, local)
 - [ ] Not yet tested:
   - the away path (phone notification). It needs `zone.home` empty; try it the next time you're out.
   - the catch-up after a restart. It needs an HA restart, which also clears voice timers; do it when convenient.
-- [ ] Check by ear that the panel's reminder is loud enough over music, and decide whether it needs a chime. It could play a sound file first, like its timer alarm.
+- [x] Feedback from the user (2026-12-11), fixed the same day:
+  - **Repeat too soon.** The reminder is now said, then said again after 8 seconds (`gap` in `reminder_deliver`).
+  - **No chime on the panel.** It now plays HA's announcement chime file on its media player before speaking.
+  - **"at 3:55" without am/pm failed.** Whisper writes it "355"; "355", "3 55" and "1130" are now read as times.
+  - **Found while testing:** reminders due together on both satellites played one after the other (queued mode). The script and automation now run in parallel; checked with two reminders due the same second.
 
 ### Phase 2: List, cancel, change
 - [ ] "What are my reminders" from `home_tasks.get_tasks`, sorted by due time. Read the next five, then "and N more". Filters for today, tomorrow and this week. Location reminders are read as "when you get home: …".
