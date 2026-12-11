@@ -40,3 +40,195 @@
                 reminders: "0"
                 notes: "satellite: {{ satellite }}"
             - set_conversation_response: "Okay, I'll remind you to {{ r.task }} {{ r.say }}."
+
+# ##################################################
+# Phase 2: list, cancel, change. Matching and wording are in
+# reminders.jinja (reminder_list_text, reminder_find, reminder_reparse).
+# Every answer is a statement (no follow-up turn): when a name matches
+# several reminders, it names them and asks for more of the name.
+# ##################################################
+- id: "voice_list_reminders"
+  alias: "Voice: List reminders"
+  trigger:
+    - platform: conversation
+      id: all
+      command:
+        - "(what are|what're|list|read|tell me) [all] [of] my reminders"
+        - "what reminders do I have"
+        - "do I have any reminders"
+    - platform: conversation
+      id: today
+      command:
+        - "(what are|what're) my reminders [for] today"
+        - "what reminders do I have [for] today"
+        - "do I have any reminders [for] today"
+    - platform: conversation
+      id: tomorrow
+      command:
+        - "(what are|what're) my reminders [for] tomorrow"
+        - "what reminders do I have [for] tomorrow"
+        - "do I have any reminders [for] tomorrow"
+    - platform: conversation
+      id: week
+      command:
+        - "(what are|what're) my reminders [for] this week"
+        - "what reminders do I have [for] this week"
+        - "do I have any reminders [for] this week"
+    - platform: conversation
+      id: next
+      command:
+        - "(what is|what's|when is|when's) my next reminder"
+  action:
+    - action: home_tasks.get_tasks
+      data:
+        list_name: Reminders
+        status: open
+      response_variable: open_tasks
+    - set_conversation_response: >-
+        {% from 'reminders.jinja' import reminder_list_text %}{{ reminder_list_text(open_tasks.tasks, trigger.id) }}
+
+- id: "voice_cancel_reminder"
+  alias: "Voice: Cancel a reminder"
+  trigger:
+    - platform: conversation
+      command:
+        - "(cancel|delete|remove|clear|erase) [the|my] {name} reminder[s]"
+        - "(cancel|delete|remove|clear|erase) [the|my] reminder[s] (to|about|for) {name}"
+        - "(cancel|delete|remove|clear|erase) [the|my] reminder[s]"
+  action:
+    - action: home_tasks.get_tasks
+      data:
+        list_name: Reminders
+        status: open
+      response_variable: open_tasks
+    - variables:
+        name: "{{ trigger.slots.name | default('') | trim | regex_replace('[.!?,]+$', '') }}"
+        plural: "{{ 'reminders' in trigger.sentence | lower }}"
+        f: >-
+          {% from 'reminders.jinja' import reminder_find %}{{ reminder_find('all' if name == '' and plural else name, open_tasks.tasks) }}
+        upcoming: >-
+          {% from 'reminders.jinja' import reminder_find %}{{ (reminder_find('all', open_tasks.tasks) | from_json).matches }}
+        listed: >-
+          {% set m = f.matches if f.matches else upcoming %}
+          {% set l = m | map(attribute='say') | list %}
+          {{ l[0] if l | length == 1 else (l | join(' and ') if l | length == 2 else l[:-1] | join(', ') ~ ', and ' ~ l[-1]) }}
+    - choose:
+        - conditions: "{{ upcoming | length == 0 }}"
+          sequence:
+            - set_conversation_response: "You don't have any reminders."
+        # one to cancel: just do it
+        - conditions: "{{ f.matches | length == 1 or (name == '' and upcoming | length == 1) }}"
+          sequence:
+            - variables:
+                t: "{{ f.matches[0] if f.matches else upcoming[0] }}"
+            - action: todo.remove_item
+              target:
+                entity_id: todo.reminders
+              data:
+                item: "{{ t.id }}"
+            - set_conversation_response: "Okay, I cancelled your reminder to {{ t.say }}."
+        # all of them: ask for a spoken yes first
+        - conditions: "{{ f.all == 1 }}"
+          sequence:
+            - action: input_text.set_value
+              target:
+                entity_id: input_text.reminder_confirm
+              data:
+                value: "{{ now().isoformat() }}"
+            - set_conversation_response: >-
+                That would cancel all {{ upcoming | length }} of your reminders. To do it, say: yes, cancel all my reminders.
+        - conditions: "{{ name == '' }}"
+          sequence:
+            - set_conversation_response: >-
+                You have {{ upcoming | length }} reminders: {{ listed }}. Say cancel and the name of the one you want.
+        - conditions: "{{ f.matches | length == 0 }}"
+          sequence:
+            - set_conversation_response: "I couldn't find a reminder about {{ name }}."
+      default:
+        - set_conversation_response: >-
+            I found {{ f.matches | length }} reminders about {{ name }}: {{ listed }}. Say more of the name to cancel just one.
+
+- id: "voice_cancel_all_reminders_confirm"
+  alias: "Voice: Confirm cancelling all reminders"
+  trigger:
+    - platform: conversation
+      command:
+        - "yes [please] (cancel|delete|remove|clear) all [of] [my|the] reminders"
+        - "yes [please] (cancel|delete|remove|clear) them [all]"
+  action:
+    - variables:
+        asked: "{{ as_datetime(states('input_text.reminder_confirm'), none) }}"
+        fresh: "{{ asked is not none and (now() - asked).total_seconds() < 60 }}"
+    - if: "{{ not fresh }}"
+      then:
+        - set_conversation_response: "To cancel all your reminders, first say: cancel all my reminders."
+      else:
+        - action: input_text.set_value
+          target:
+            entity_id: input_text.reminder_confirm
+          data:
+            value: ""
+        - action: home_tasks.get_tasks
+          data:
+            list_name: Reminders
+            status: open
+          response_variable: open_tasks
+        - variables:
+            ids: "{{ open_tasks.tasks | map(attribute='id') | list }}"
+        - if: "{{ ids | length > 0 }}"
+          then:
+            - action: todo.remove_item
+              target:
+                entity_id: todo.reminders
+              data:
+                item: "{{ ids }}"
+        - set_conversation_response: >-
+            {{ 'Okay, I cancelled all ' ~ ids | length ~ ' reminders.' if ids | length > 1 else
+               ('Okay, I cancelled your reminder.' if ids else "You don't have any reminders.") }}
+
+- id: "voice_change_reminder"
+  alias: "Voice: Change a reminder"
+  trigger:
+    - platform: conversation
+      command:
+        - "(change|move|reschedule|push) [the|my] {name} reminder to {when}"
+        - "(change|move|reschedule|push) [the|my] reminder (about|for) {name} to {when}"
+        - "(change|move|reschedule|push) [the|my] reminder to {name} to {when}"
+  action:
+    - action: home_tasks.get_tasks
+      data:
+        list_name: Reminders
+        status: open
+      response_variable: open_tasks
+    - variables:
+        name: "{{ trigger.slots.name | default('') | trim }}"
+        f: >-
+          {% from 'reminders.jinja' import reminder_find %}{{ reminder_find(name, open_tasks.tasks) }}
+        listed: >-
+          {% set l = f.matches | map(attribute='say') | list %}
+          {{ l[0] if l | length == 1 else (l | join(' and ') if l | length == 2 else l[:-1] | join(', ') ~ ', and ' ~ l[-1]) }}
+    - choose:
+        - conditions: "{{ f.matches | length == 0 }}"
+          sequence:
+            - set_conversation_response: "I couldn't find a reminder about {{ name }}."
+        - conditions: "{{ f.matches | length > 1 }}"
+          sequence:
+            - set_conversation_response: >-
+                I found {{ f.matches | length }} reminders about {{ name }}: {{ listed }}. Say more of the name to change just one.
+      default:
+        - variables:
+            t: "{{ f.matches[0] }}"
+            r: >-
+              {% from 'reminders.jinja' import reminder_reparse %}{{ reminder_reparse(trigger.slots.when | default(''), t.due_date, t.due_time) }}
+        - if: "{{ r.error != '' }}"
+          then:
+            - set_conversation_response: "{{ r.error }}"
+          else:
+            - action: home_tasks.update_task
+              data:
+                list_name: Reminders
+                task_id: "{{ t.id }}"
+                due_date: "{{ r.date }}"
+                due_time: "{{ r.time }}"
+            - set_conversation_response: >-
+                Okay, your reminder to {{ t.title[:1] | lower ~ t.title[1:] }} is now {{ r.say }}.

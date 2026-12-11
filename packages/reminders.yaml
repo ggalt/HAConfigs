@@ -13,6 +13,11 @@ input_text:
   reminder_last_satellite:
     name: Last reminder satellite
     max: 255
+  # "cancel all my reminders" waits here for "yes, cancel all my reminders"
+  # (value: the time it was asked, ISO; valid for 60 seconds).
+  reminder_confirm:
+    name: Reminder confirmation pending
+    max: 64
 
 script:
   reminder_deliver:

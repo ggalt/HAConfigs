@@ -264,3 +264,135 @@
     {{- {'error': ns.err, 'task': ns.task, 'date': '', 'time': '', 'say': ''} | tojson -}}
   {%- endif -%}
 {%- endmacro -%}
+
+{#- ==================================================================
+    Phase 2: list, cancel, change. The `tasks` arguments are the `tasks`
+    of `home_tasks.get_tasks` (list "Reminders", status open).
+    ================================================================== -#}
+
+{#- words of a reminder for matching: lower case, no punctuation, without
+    the/my/your/a/an/to/about/for/reminder(s) -#}
+{%- macro _key(x) -%}
+  {{- (x | lower | regex_replace("[^a-z0-9 ]", ' ')
+      | regex_replace('\\b(the|my|your|a|an|to|about|for|reminders?)\\b', ' ')
+      | regex_replace('\s+', ' ') | trim) -}}
+{%- endmacro -%}
+{#- first three letters of each word, for STT misspellings ("dennist" ~ "dentist") -#}
+{%- macro _prefixes(words) -%}
+  {{- words | map('regex_replace', '^(...).*$', '\\1') | list | tojson -}}
+{%- endmacro -%}
+
+{#- "a", "a and b", "a, b, and c" -#}
+{%- macro _join(items) -%}
+  {{- items[0] if items | length == 1 else
+      (items | join(' and ') if items | length == 2 else
+      items[:-1] | join(', ') ~ ', and ' ~ items[-1]) -}}
+{%- endmacro -%}
+
+{#- one reminder as spoken: "take out the trash today at 5 PM" -#}
+{%- macro reminder_describe(t, now_iso='') -%}
+  {{- (t.title[:1] | lower ~ t.title[1:]) ~ (' ' ~ reminder_say_time(t.due_date, t.due_time, now_iso) if t.due_date and t.due_time else '') -}}
+{%- endmacro -%}
+
+{#- open reminders still to come, soonest first -#}
+{%- macro _upcoming(tasks, now_iso='') -%}
+  {%- set n = as_datetime(now_iso) if now_iso else now() -%}
+  {%- set nows = n.strftime('%Y-%m-%d %H:%M') -%}
+  {%- set ns = namespace(l=[]) -%}
+  {%- for t in tasks | default([]) | selectattr('due_date') | selectattr('due_time') | sort(attribute='due_date,due_time') -%}
+    {%- if (t.due_date ~ ' ' ~ t.due_time) >= nows -%}{%- set ns.l = ns.l + [t] -%}{%- endif -%}
+  {%- endfor -%}
+  {{- ns.l | tojson -}}
+{%- endmacro -%}
+
+{#- ------------------------------------------------------------------
+    reminder_list_text(tasks, period, now_iso=''): the spoken answer to
+    "what are my reminders [today|tomorrow|this week]" (period ''/'today'/
+    'tomorrow'/'week') and "what's my next reminder" (period 'next').
+    Reads at most 5, then "and N more".
+    ------------------------------------------------------------------ -#}
+{%- macro reminder_list_text(tasks, period='', now_iso='') -%}
+  {%- set n = as_datetime(now_iso) if now_iso else now() -%}
+  {%- set up = _upcoming(tasks, now_iso) | from_json -%}
+  {%- set today = n.strftime('%Y-%m-%d') -%}
+  {%- set tomorrow = (n + timedelta(days=1)).strftime('%Y-%m-%d') -%}
+  {%- set week_end = (n + timedelta(days=7)).strftime('%Y-%m-%d') -%}
+  {%- set sel = up | selectattr('due_date', 'eq', today) | list if period == 'today' else
+      (up | selectattr('due_date', 'eq', tomorrow) | list if period == 'tomorrow' else
+      (up | selectattr('due_date', 'lt', week_end) | list if period == 'week' else up)) -%}
+  {%- set when = {'today': ' today', 'tomorrow': ' tomorrow', 'week': ' this week'}.get(period, '') -%}
+  {%- if not sel -%}
+    {{- "You don't have any reminders" ~ when ~ "." -}}
+  {%- elif period == 'next' -%}
+    {{- 'Your next reminder is to ' ~ reminder_describe(sel[0], now_iso) ~ '.' -}}
+  {%- else -%}
+    {%- set ns = namespace(l=[]) -%}
+    {%- for t in sel[:5] -%}{%- set ns.l = ns.l + [reminder_describe(t, now_iso)] -%}{%- endfor -%}
+    {%- set more = sel | length - 5 -%}
+    {{- ('You have one reminder' ~ when ~ ': ' if sel | length == 1 else
+         'You have ' ~ sel | length ~ ' reminders' ~ when ~ ': ')
+        ~ _join(ns.l) ~ ('. And ' ~ more ~ ' more.' if more > 0 else '.') -}}
+  {%- endif -%}
+{%- endmacro -%}
+
+{#- ------------------------------------------------------------------
+    reminder_find(name, tasks, now_iso=''): the open reminders that
+    "name" means, best match first tier only:
+      exact words > every word of name in the title > every word's first
+      three letters (so "dennist" finds "dentist") > any word but common verbs.
+    "next" / "upcoming" mean the soonest one. Returns
+      {'all': 1 if name means every reminder else 0,
+       'matches': [{'id', 'title', 'due_date', 'due_time', 'say'}]}
+    ------------------------------------------------------------------ -#}
+{%- macro reminder_find(name, tasks, now_iso='') -%}
+  {%- set key = _key(name) -%}
+  {%- set up = _upcoming(tasks, now_iso) | from_json -%}
+  {%- set nw = key.split(' ') | reject('eq', '') | list -%}
+  {%- set ns = namespace(t0=[], t1=[], t2=[], t3=[]) -%}
+  {%- if key in ['all', 'all of', 'every', 'every one', 'everything'] -%}
+    {%- set ns.t0 = up -%}
+  {%- elif key in ['next', 'upcoming', 'next upcoming'] -%}
+    {%- set ns.t0 = up[:1] -%}
+  {%- elif nw -%}
+    {%- for t in up -%}
+      {%- set tk = _key(t.title) -%}
+      {%- set tw = tk.split(' ') -%}
+      {%- set tp = _prefixes(tw) | from_json -%}
+      {%- set np = _prefixes(nw) | from_json -%}
+      {%- if tk == key -%}{%- set ns.t0 = ns.t0 + [t] -%}
+      {%- elif nw | reject('in', tw) | list | length == 0 -%}{%- set ns.t1 = ns.t1 + [t] -%}
+      {%- elif np | reject('in', tp) | list | length == 0 -%}{%- set ns.t2 = ns.t2 + [t] -%}
+      {%- elif nw | select('in', tw) | reject('in', ['call', 'get', 'go', 'take', 'buy', 'check', 'do', 'put', 'make', 'pick', 'up', 'out', 'off', 'on', 'in', 'at']) | list -%}{%- set ns.t3 = ns.t3 + [t] -%}
+      {%- endif -%}
+    {%- endfor -%}
+  {%- endif -%}
+  {%- set found = ns.t0 or ns.t1 or ns.t2 or ns.t3 -%}
+  {%- set out = namespace(l=[]) -%}
+  {%- for t in found -%}
+    {%- set out.l = out.l + [{'id': t.id, 'title': t.title, 'due_date': t.due_date, 'due_time': t.due_time,
+        'say': reminder_describe(t, now_iso)}] -%}
+  {%- endfor -%}
+  {{- {'all': 1 if key in ['all', 'all of', 'every', 'every one', 'everything'] else 0, 'matches': out.l} | tojson -}}
+{%- endmacro -%}
+
+{#- ------------------------------------------------------------------
+    reminder_reparse(when, old_date, old_time, now_iso=''): the new time
+    for "move my X reminder to <when>", as reminder_parse returns it.
+    Only a day ("to tomorrow") keeps the old time; only a time ("to 6 pm")
+    keeps the old day (or the next one to come if that has passed).
+    ------------------------------------------------------------------ -#}
+{%- macro reminder_reparse(when, old_date, old_time, now_iso='') -%}
+  {%- set w = when | lower | trim -%}
+  {%- if w | regex_match('^(\d+|noon|midnight|midday|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\\b') -%}
+    {%- set w = 'at ' ~ w -%}
+  {%- endif -%}
+  {%- set has_day = w | regex_search('\\b(today|tonight|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|on|next|in|morning|afternoon|evening|night)\\b') -%}
+  {%- set d = as_datetime(old_date ~ 'T00:00:00') -%}
+  {%- set r = reminder_parse('to x ' ~ w ~ ('' if has_day else ' on ' ~ _MONTHS[d.month - 1] ~ ' ' ~ d.day), now_iso) | from_json -%}
+  {%- if r.error.startswith('Sorry, I need a time') -%}
+    {%- set r = reminder_parse('to x ' ~ w ~ ' at ' ~ old_time, now_iso) | from_json -%}
+  {%- elif r.error and not has_day -%}
+    {%- set r = reminder_parse('to x ' ~ w, now_iso) | from_json -%}
+  {%- endif -%}
+  {{- r | tojson -}}
+{%- endmacro -%}
