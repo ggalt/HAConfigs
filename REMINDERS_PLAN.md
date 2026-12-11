@@ -1,7 +1,7 @@
 # Voice reminders: plan
 
 Goal: Alexa-style reminders on the Home Assistant voice satellites (Kitchen Echo,
-Waveshare panel). Plan written 2026-12-11. Phase 0 done the same day; Phase 1 is next.
+Waveshare panel). Plan written 2026-12-11. Phases 0 and 1 done the same day; Phase 2 is next.
 
 ## 1. Decisions (2026-12-11)
 
@@ -122,26 +122,26 @@ voice ──▶ voice_commands/reminders.yaml (conversation triggers, local)
 - [x] **Cleanup.** Home Tasks has no delete action: remove tasks with `todo.remove_item` (by uid or title).
 - [ ] Decide where the dashboard card goes: an HA dashboard, and optionally the Waveshare panel later.
 
-### Phase 1: One-time reminders and the announcement
-- [ ] `custom_templates/reminders.jinja`:
-  - parse "in N minutes/hours", "in an hour", "in half an hour";
-  - resolve a bare hour to the next occurrence ("at 7" at 3 pm → 19:00);
-  - turn the wording round ("my" → "your", "I" → "you");
-  - format times for speech ("5:30 PM tomorrow").
-- [ ] `packages/reminders.yaml`:
-  - `script.reminder_add` (fields: text, when, satellite, recurrence);
-  - the two `input_text` helpers;
-  - the automation "Reminder: announce": the delivery path in section 3, chime `preannounce_media_id`, the text twice;
-  - the automation "Reminder: catch up on start": 2 minutes after HA starts, announce one-off reminders due in the last 60 minutes that are still open, prefixed "While I was restarting:", then complete them.
-- [ ] `voice_commands/reminders.yaml`: the absolute and relative "set" sentences. The response reads back what was understood: "OK, I'll remind you to take out the trash at 5 PM tomorrow." If the time can't be read, it says so plainly.
-- [ ] voice-assistant-llm: add "reminders" to the prompt's "you cannot…" list, then run `apply-agent.py`.
-- [ ] Docs: CLAUDE.md and README.md in this repo; the dependency on Home Tasks.
-- [ ] Test:
-  - `conversation/agent/homeassistant/debug` for matching (it runs nothing);
-  - `test-pipeline.py` as the Kitchen Echo and as the Waveshare panel (`DEVICE=waveshare`), which creates real reminders;
-  - a 2-minute reminder from each satellite;
-  - the fallback with the panel unplugged;
-  - the away path.
+### Phase 1: One-time reminders and the announcement (done 2026-12-11)
+- [x] `custom_templates/reminders.jinja`, `reminder_parse(request, now_iso)`:
+  - reads "in N minutes/hours/days", "in an hour and a half", times ("at 5", "5:30 p.m.", "17:30", "noon"), parts of the day, days and dates, in either order and before or after the task;
+  - turns the wording round;
+  - formats the reply ("today at 5 PM", "on Friday, December 18 at 9 AM").
+  - The bare-hour rule changed after testing: a bare 12 or 1-5 is always noon/PM ("at 2" said at 3 PM is 2 PM tomorrow, not 2 AM).
+  - Tested with ~40 sentences at three times of day through `POST /api/template`.
+- [x] `packages/reminders.yaml`: `script.reminder_deliver`, the two `input_text` helpers, "Reminder: announce" and "Reminder: catch up after a restart".
+- [x] `voice_commands/reminders.yaml`: one automation for all "remind me …" / "set a reminder …" requests.
+- [x] The Groq agent's prompt lists reminders as handled locally (voice-assistant-llm 849640b).
+- [x] Docs: CLAUDE.md, README.md.
+- [x] Tested on both satellites (2026-12-11):
+  - 1-minute reminders from the Kitchen Echo and the Waveshare panel went off at the exact second on the device that set them, and were completed.
+  - "remind me to call mom" gives the "I need a time" statement and creates nothing.
+  - An unavailable satellite falls back to the other one (logged).
+  - **Found:** the panel can't play `assist_satellite.announce` (silent; the media player goes playing → idle in the same second). It now gets `tts.speak` on its media player, without a chime.
+- [ ] Not yet tested:
+  - the away path (phone notification). It needs `zone.home` empty; try it the next time you're out.
+  - the catch-up after a restart. It needs an HA restart, which also clears voice timers; do it when convenient.
+- [ ] Check by ear that the panel's reminder is loud enough over music, and decide whether it needs a chime. It could play a sound file first, like its timer alarm.
 
 ### Phase 2: List, cancel, change
 - [ ] "What are my reminders" from `home_tasks.get_tasks`, sorted by due time. Read the next five, then "and N more". Filters for today, tomorrow and this week. Location reminders are read as "when you get home: …".

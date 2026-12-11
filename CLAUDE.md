@@ -41,9 +41,16 @@ Since 2026-12-09 both satellites (Kitchen Echo and Waveshare panel) use the pipe
 - Rollback per satellite: set its `select.*_assistant` back to `Local`.
 - **Explicit web search** (`voice_commands/web_search.yaml`): "search the web / the internet / online for X", "check the web for X", "look up X", "google X". It calls `rest_command.web_search` (`packages/web_search.yaml`; URL and token = `web_search_url` / `search_service_auth` in the server's `secrets.yaml`) directly, without the LLM agent, and speaks its `message`. It still answers from the top result if Groq is down. Don't add a bare "search for {query}": `music_search.yaml` has "search [those] [albums] for {term}".
 
-### Voice reminders (planned)
+### Voice reminders (`reminders.yaml` ×2, `custom_templates/reminders.jinja`)
 
-`REMINDERS_PLAN.md` has the design, decisions and phases for Alexa-style reminders: Home Tasks (Marketplace) as the store and scheduler, with our own conversation triggers and announcement automation. Phase 0 (Home Tasks installed, list "Reminders" = `todo.reminders`, `zone.home` fixed) is done; Phase 1 is next. Keep its checkboxes current.
+Alexa-style reminders; design, decisions and phases in `REMINDERS_PLAN.md` (keep its checkboxes current). Phase 1 (one-time reminders) is live since 2026-12-11.
+
+- **Store and timer:** the Home Tasks integration (Marketplace, v2.5.3), native list "Reminders" (`todo.reminders`). Tasks are created with `home_tasks.add_task` (`reminders: "0"`, notes `satellite: <assist_satellite entity>`); Home Tasks fires `home_tasks_task_reminder` at the due second. It has no delete action: use `todo.remove_item`.
+- **Voice** (`voice_commands/reminders.yaml`): one automation, "remind me {request}" and "(set|create|add|make) a reminder {request}". It takes every reminder request, so none reach the LLM or the built-in timer ("remind me to X in N minutes" is a `HassStartTimer` sentence). Errors are plain statements.
+- **Parsing** (`reminder_parse` in `reminders.jinja`): "to X at 5 pm", "at 5 pm to X", "in 20 minutes", "in an hour and a half", "tomorrow morning", "tonight", "on Monday at 9", "next Friday", "on December 20th", "on the 1st at noon". A bare hour is the next one to come, but 12 and 1-5 are always noon/PM; with a day, 7-11 AM and 12-6 PM. Relative times round up to the next whole minute. **Test it without creating anything** by rendering it through `POST /api/template` with a fixed `now_iso` (the macro's second argument).
+- **Delivery** (`packages/reminders.yaml`): `script.reminder_deliver` says it on the satellite that set it, else another available one, and sends it to `notify.mobile_app_statler` when `zone.home` is empty. `automation.reminder_announce` then completes the task; `automation.reminder_catch_up_after_a_restart` says one-off reminders Home Tasks skipped while HA was down (due in the last 70 minutes). Each delivery is in the logbook under "Reminders".
+- **The Waveshare panel can't play `assist_satellite.announce`**: it returns at once and the panel's media player goes playing → idle in the same second, silently. So the script speaks there with `tts.speak` on `media_player.waveshare_esp32_p4_wifi6_touch_lcd_7b_media_player` (the `tts_players` map; voice `en_GB-alba-medium` like the pipeline), with no chime. The Kitchen Echo uses `announce` with HA's chime. A new satellite: check with a test announcement and watch its media player's state.
+- **Testing:** `test-pipeline.py` (voice-assistant-llm) creates real reminders; a 1-minute one goes off on the device it came from. Remove leftovers with `todo.remove_item`.
 
 ### Voice timers (`timers.yaml`, `custom_sentences/en/timers.yaml`)
 

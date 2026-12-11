@@ -4,10 +4,10 @@ Home Assistant voice commands and related configuration, shared by all the voice
 
 | Folder | What it is | Goes to (on the HA server) |
 | --- | --- | --- |
-| `voice_commands/` | Conversation-trigger automations: music (Lyrion and Music Assistant), Pandora, radio, AnyList lists, web search, ... | `/config/automations/voice_commands/` |
-| `packages/` | HA packages: integration YAML such as the `rest_command` the web search uses | `/config/packages/` |
+| `voice_commands/` | Conversation-trigger automations: music (Lyrion and Music Assistant), Pandora, radio, AnyList lists, web search, reminders, ... | `/config/automations/voice_commands/` |
+| `packages/` | HA packages: integration YAML such as the `rest_command` the web search uses, and the reminder announcement (`reminders.yaml`) | `/config/packages/` |
 | `custom_sentences/` | Extra phrasings for HA's built-in intents (timers) | `/config/custom_sentences/` |
-| `custom_templates/` | Jinja macros used by the automations (`music.jinja`) | `/config/custom_templates/` |
+| `custom_templates/` | Jinja macros used by the automations (`music.jinja`, `reminders.jinja`) | `/config/custom_templates/` |
 | `scripts/` | `ha-voice-sync.sh` deploys the folders over SSH; `fix-album-tags.py` repairs MP3 album tags | -- |
 
 Your `configuration.yaml` needs `automation: !include_dir_merge_list automations/` so HA loads the automations from the `automations/` folder, and
@@ -23,6 +23,8 @@ for `packages/`. Packages that need a host or a token read them from Home Assist
 web_search_url: "http://<search-service-host>:8765/search"
 search_service_auth: "Bearer <SEARCH_TOKEN from the search server's .env>"
 ```
+
+The reminders (`voice_commands/reminders.yaml`, `packages/reminders.yaml`, `custom_templates/reminders.jinja`) need the [Home Tasks](https://github.com/L3t4l3s/home-tasks) integration (Settings → Marketplace) with a native list named **Reminders**. `packages/reminders.yaml` names its satellites, phone (`notify.mobile_app_statler`) and voice: change those to yours. See [REMINDERS_PLAN.md](REMINDERS_PLAN.md) for what it does.
 
 You may not wish to use these as they are, but they should give you a starting point for similar commands.
 
