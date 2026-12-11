@@ -45,11 +45,14 @@
             # A repeating reminder adds r.rec, the recurrence_* fields, and keeps
             # how it repeats in its notes for listing ("repeat: every Sunday at 9 PM").
             - action: home_tasks.add_task
+              # "when I get home" (r.arrival) has no due date: notes "on_arrival: yes",
+              # and automation.reminder_on_arrival says it (packages/reminders.yaml).
               data: >-
-                {{ dict({'list_name': 'Reminders', 'title': r.task[:1] | upper ~ r.task[1:],
-                         'due_date': r.date, 'due_time': r.time, 'reminders': '0',
-                         'notes': 'satellite: ' ~ satellite ~ ('\nrepeat: ' ~ r.repeat if r.repeat else '')},
-                        **r.rec) }}
+                {% set base = {'list_name': 'Reminders', 'title': r.task[:1] | upper ~ r.task[1:],
+                               'notes': 'satellite: ' ~ satellite ~ ('\nrepeat: ' ~ r.repeat if r.repeat else '')
+                                        ~ ('\non_arrival: yes' if r.arrival | default(0) else '')} %}
+                {{ base if r.arrival | default(0) else
+                   dict(base, due_date=r.date, due_time=r.time, reminders='0', **r.rec) }}
             - set_conversation_response: "Okay, I'll remind you to {{ r.task }} {{ r.say }}."
 
 # ##################################################
@@ -279,6 +282,12 @@
             t: "{{ f.matches[0] }}"
             r: >-
               {% from 'reminders.jinja' import reminder_reparse %}{{ reminder_reparse(when, t.due_date, t.due_time) }}
+        - if: "{{ 'on_arrival: yes' in t.notes }}"
+          then:
+            - set_conversation_response: >-
+                Your reminder to {{ t.title[:1] | lower ~ t.title[1:] }} is for when you get home.
+                To give it a time, cancel it and set a new one.
+            - stop: arrival reminder
         - if: "{{ r.error != '' }}"
           then:
             - set_conversation_response: "{{ r.error }}"

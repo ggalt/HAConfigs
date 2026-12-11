@@ -215,6 +215,7 @@
       rec    {} or the recurrence_* fields for home_tasks.add_task (anchored
              on the due grid, reopening 1 minute early; see REMINDERS_PLAN.md)
       repeat '' or how it repeats, in words (kept in the task's notes)
+      arrival 1 for "when I get home" (date and time are then '')
       date/time of a repeating reminder are its first occurrence. Without
       a time it is 9 AM; a bare hour follows the with-a-day rule below.
     now_iso pins "now" for tests.
@@ -242,6 +243,14 @@
     {%- set m = s | regex_replace('^for ', '') | regex_findall('^(.+?) (?:to|about|that) (.+)$') -%}
     {%- if m -%}{%- set ns.lead = m[0][0] -%}{%- set body = m[0][1] -%}{%- else -%}{%- set body = '' -%}{%- endif -%}
   {%- endif -%}
+  {#- "when I get home" (Phase 5): no time; said on the next arrival home -#}
+  {%- set home_re = '((?:when|once|as\s+soon\s+as|after)\s+(?:i\s+(?:get|arrive|come|am)|i\'m|we\s+(?:get|arrive|come|are)|we\'re)(?:\s+back)?\s+(?:at\s+)?home|(?:when|once|as\s+soon\s+as)\s+(?:i|we)\s+(?:get|come)\s+back)' -%}
+  {%- set hm = body | regex_findall('^(.*?)\s*' ~ home_re ~ '$') -%}
+  {%- set home_lead = ns.lead | regex_match('^' ~ home_re ~ '$') -%}
+  {%- if (hm and hm[0][0] | trim) or (home_lead and body) -%}
+    {%- set task = _turn((hm[0][0] if hm else body) | trim) -%}
+    {{- {'error': '', 'task': task, 'date': '', 'time': '', 'say': 'when you get home', 'rec': {}, 'repeat': '', 'arrival': 1} | tojson -}}
+  {%- else -%}
   {%- set c = _clauses(body) | from_json -%}
   {%- if ns.lead -%}
     {%- set l = _clauses(ns.lead) | from_json -%}
@@ -447,6 +456,7 @@
   {%- else -%}
     {{- {'error': ns.err, 'task': ns.task, 'date': '', 'time': '', 'say': '', 'rec': {}, 'repeat': ''} | tojson -}}
   {%- endif -%}
+  {%- endif -%}
 {%- endmacro -%}
 
 {#- ==================================================================
@@ -478,7 +488,8 @@
     next=true its next occurrence -#}
 {%- macro reminder_describe(t, now_iso='', next=false) -%}
   {%- set rep = (t.notes | default('', true)) | regex_findall('repeat: ([^\n]+)') | first | default('') -%}
-  {{- (t.title[:1] | lower ~ t.title[1:]) ~ (' ' ~ rep if rep and not next else
+  {{- (t.title[:1] | lower ~ t.title[1:]) ~ (' when you get home' if 'on_arrival: yes' in (t.notes | default('', true)) else
+      ' ' ~ rep if rep and not next else
       (' ' ~ reminder_say_time(t.due_date, t.due_time, now_iso) if t.due_date and t.due_time else '')) -}}
 {%- endmacro -%}
 
@@ -491,6 +502,10 @@
   {%- set ns = namespace(l=[]) -%}
   {%- for t in tasks | default([]) | selectattr('due_date') | selectattr('due_time') | sort(attribute='due_date,due_time') -%}
     {%- if (t.due_date ~ ' ' ~ t.due_time) >= nows and (not t.completed or t.recurrence_enabled) -%}{%- set ns.l = ns.l + [t] -%}{%- endif -%}
+  {%- endfor -%}
+  {#- "when I get home" reminders (no due date) come after the timed ones -#}
+  {%- for t in tasks | default([]) if not t.completed and 'on_arrival: yes' in (t.notes | default('', true)) -%}
+    {%- set ns.l = ns.l + [t] -%}
   {%- endfor -%}
   {{- ns.l | tojson -}}
 {%- endmacro -%}
@@ -560,7 +575,7 @@
   {%- set found = ns.t0 or ns.t1 or ns.t2 or ns.t3 -%}
   {%- set out = namespace(l=[]) -%}
   {%- for t in found -%}
-    {%- set out.l = out.l + [{'id': t.id, 'title': t.title, 'due_date': t.due_date, 'due_time': t.due_time,
+    {%- set out.l = out.l + [{'id': t.id, 'title': t.title, 'due_date': t.due_date | default('', true), 'due_time': t.due_time | default('', true),
         'say': reminder_describe(t, now_iso), 'rec': 1 if t.recurrence_enabled else 0,
         'notes': t.notes | default('', true)}] -%}
   {%- endfor -%}

@@ -257,6 +257,65 @@ automation:
           list_name: Reminders
           task_id: "{{ trigger.event.data.task_id }}"
 
+  - id: reminder_on_arrival
+    alias: "Reminder: when I get home"
+    description: >-
+      Arriving home after at least 10 minutes away: push every open "when I
+      get home" reminder (notes "on_arrival: yes") to the phone, then 2 minutes
+      later say them on the Kitchen Echo, then complete them.
+    # single: GPS flapping while a run waits can't start a second one
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: person.george_galt
+        to: home
+    conditions:
+      - condition: template
+        value_template: >-
+          {{ trigger.from_state is not none
+             and trigger.from_state.state not in ['home', 'unknown', 'unavailable']
+             and (trigger.to_state.last_changed - trigger.from_state.last_changed).total_seconds() >= 600 }}
+    actions:
+      - action: home_tasks.get_tasks
+        data:
+          list_name: Reminders
+          status: open
+        response_variable: open_tasks
+      - variables:
+          due: >-
+            {% set ns = namespace(l=[]) %}
+            {% for t in open_tasks.tasks | default([]) if 'on_arrival: yes' in (t.notes | default('', true)) %}
+              {% set ns.l = ns.l + [{'id': t.id, 'say': t.title[:1] | lower ~ t.title[1:]}] %}
+            {% endfor %}
+            {{ ns.l }}
+          message: >-
+            {% set l = due | map(attribute='say') | list %}
+            {{ l[0] if l | length == 1 else l[:-1] | join(', ') ~ ' and ' ~ (l[-1] if l else '') }}
+          lead: "{{ 'Welcome home. Reminder' ~ ('s' if due | length > 1 else '') }}"
+      - condition: template
+        value_template: "{{ due | length > 0 }}"
+      - action: notify.mobile_app_statler
+        data:
+          title: "{{ lead }}"
+          message: "{{ message[:1] | upper ~ message[1:] }}."
+      - action: logbook.log
+        data:
+          name: Reminders
+          message: "when I get home, sent to the phone: {{ message }}"
+      - delay: "00:02:00"
+      - action: script.reminder_deliver
+        data:
+          message: "{{ message }}"
+          satellite: assist_satellite.home_assistant_voice_09dcab_assist_satellite
+          prefix: "{{ lead }}"
+      - repeat:
+          for_each: "{{ due | map(attribute='id') | list }}"
+          sequence:
+            - action: home_tasks.complete_task
+              data:
+                list_name: Reminders
+                task_id: "{{ repeat.item }}"
+
   - id: reminder_catch_up
     alias: "Reminder: catch up after a restart"
     description: >-
