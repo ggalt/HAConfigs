@@ -16,9 +16,16 @@
         - "remind me {request}"
         - "(set|create|add|make) [me] (a|an) reminder {request}"
         - "(set|create|add|make) [me] (a|an) reminder"
+    - platform: conversation
+      id: home
+      command:
+        - "(when|once|as soon as) I (get|come|arrive) [back] home [please] remind me {request}"
+        - "(when|once|as soon as) I'm [back] home [please] remind me {request}"
+        - "(when|once|as soon as) I (get|come) back [please] remind me {request}"
   variables:
     r: >-
-      {% from 'reminders.jinja' import reminder_parse %}{{ reminder_parse(trigger.slots.request | default('')) }}
+      {% from 'reminders.jinja' import reminder_parse %}
+      {{ reminder_parse(('when i get home ' if trigger.id == 'home' else '') ~ trigger.slots.request | default('')) }}
     satellite: >-
       {{ (device_entities(trigger.device_id) | select('match', 'assist_satellite\.') | first | default(''))
          if trigger.device_id else '' }}
