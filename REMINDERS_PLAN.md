@@ -1,7 +1,7 @@
 # Voice reminders: plan
 
 Goal: Alexa-style reminders on the Home Assistant voice satellites (Kitchen Echo,
-Waveshare panel). Plan written 2026-12-11; nothing is built yet.
+Waveshare panel). Plan written 2026-12-11. Phase 0 done the same day; Phase 1 is next.
 
 ## 1. Decisions (2026-12-11)
 
@@ -106,13 +106,20 @@ voice ──▶ voice_commands/reminders.yaml (conversation triggers, local)
 
 ## 4. Phases
 
-### Phase 0: Prerequisites
-- [ ] **Fix `zone.home`.** Set HA's home location (Settings → System → General, or websocket `config/core/update`) to the real house, the position of "AtHome". Confirm with the user before changing it.
-  - Then check that `person.george_galt` shows `home` when the phone is there.
-  - Decide whether "AtHome" (`zone.home_2`) is still needed, and what uses it (search automations for `zone.home_2`).
-- [ ] **Install Home Tasks** v2.5.3 from Settings → Marketplace. A first install needs no restart. Pin the version and read the release notes before any update.
-- [ ] **Create the list.** Add a native list "Reminders", default reminder `0`. Check the entities: `todo.reminders`, `calendar.reminders_calendar`, `sensor.reminders_open_tasks`.
-- [ ] **Test the event.** Add a test task due 2 minutes ahead with `reminders: 0` and watch `home_tasks_task_reminder` arrive (Developer tools → Events). Check the payload: `task_id`, `task_title`, `notes`, `due_time`.
+### Phase 0: Prerequisites (done 2026-12-11, except the card)
+- [x] **Fixed `zone.home`.** HA's home location was about 7 km from the house; the custom "AtHome" zone was right but **passive**, so it never marked anyone home.
+  - Moved the home location to AtHome's position (websocket `config/core/update`), radius 100 m. No restart needed.
+  - Deleted "AtHome" (`zone.home_2`); nothing used it.
+  - `person.george_galt` now shows `home` (2026-12-11).
+- [x] **Installed Home Tasks** v2.5.3 from the Marketplace (websocket `marketplace/repository/install`). No restart was needed. Read the release notes before any update.
+- [x] **Created the native list "Reminders"** (config entry `01M9K88BYE2GB6C6VFVQ719TAZ`). Entities: `todo.reminders`, `calendar.reminders_calendar`, `sensor.reminders_open_tasks`, `binary_sensor.reminders_overdue`.
+  - No list-wide default reminder was set: it is only in the card editor. `script.reminder_add` passes `reminders: "0"` on every task instead.
+- [x] **Tested the event.** A task due 2 minutes ahead with `reminders: "0"` fired `home_tasks_task_reminder` at exactly the due second (14:13:00).
+  - Payload: `entry_id`, `task_id`, `task_title`, `list_name`, `due_date`, `due_time`, `notes` (with our `satellite: …` line intact) and `reminder_offset_minutes`.
+- [x] **Tested the parser.** `add_task_from_text` "take out the trash tomorrow at 5 p.m." returned title "Take out the trash", due tomorrow 17:00, `details` "due tomorrow at 17:00".
+  - It capitalizes the title, so lowercase it before speaking.
+  - Its `details` uses 24-hour time, so build our own spoken confirmation.
+- [x] **Cleanup.** Home Tasks has no delete action: remove tasks with `todo.remove_item` (by uid or title).
 - [ ] Decide where the dashboard card goes: an HA dashboard, and optionally the Waveshare panel later.
 
 ### Phase 1: One-time reminders and the announcement

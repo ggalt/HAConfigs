@@ -43,7 +43,7 @@ Since 2026-12-09 both satellites (Kitchen Echo and Waveshare panel) use the pipe
 
 ### Voice reminders (planned)
 
-`REMINDERS_PLAN.md` has the design, decisions and phases for Alexa-style reminders: Home Tasks (Marketplace) as the store and scheduler, with our own conversation triggers and announcement automation. Not built yet; keep its checkboxes current.
+`REMINDERS_PLAN.md` has the design, decisions and phases for Alexa-style reminders: Home Tasks (Marketplace) as the store and scheduler, with our own conversation triggers and announcement automation. Phase 0 (Home Tasks installed, list "Reminders" = `todo.reminders`, `zone.home` fixed) is done; Phase 1 is next. Keep its checkboxes current.
 
 ### Voice timers (`timers.yaml`, `custom_sentences/en/timers.yaml`)
 
