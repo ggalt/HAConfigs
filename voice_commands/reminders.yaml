@@ -256,7 +256,7 @@
                 - variables:
                     clock: "{{ r.say.split(' at ')[-1] if ' at ' in r.say else '' }}"
                     notes: >-
-                      {{ t.notes | regex_replace('(repeat: [^\n]*? at )[^,\n]+', '\\1' ~ clock) if clock else t.notes }}
+                      {{ t.notes | regex_replace('(repeat: [^\n]*? at )[^,\n]+', '\\g<1>' ~ clock) if clock else t.notes }}
                 - action: home_tasks.update_task
                   data:
                     list_name: Reminders
