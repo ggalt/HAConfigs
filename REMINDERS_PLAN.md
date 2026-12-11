@@ -1,7 +1,7 @@
 # Voice reminders: plan
 
 Goal: Alexa-style reminders on the Home Assistant voice satellites (Kitchen Echo,
-Waveshare panel). Plan written 2026-12-11. Phases 0 to 4 done the same day; Phase 5 is next.
+Waveshare panel). Plan written 2026-12-11. Phases 0 to 5 done the same day; Phase 6 holds the later options.
 
 ## 1. Decisions (2026-12-11)
 
@@ -182,12 +182,13 @@ voice ──▶ voice_commands/reminders.yaml (conversation triggers, local)
 - [ ] Not done: "snooze" while the reminder is still being said (the satellite isn't listening then; say the wake word first).
 
 ### Phase 5: "When I get home"
-- [ ] The sentence creates a task with no due date, tagged `on_arrival`.
-- [ ] The automation `person.george_galt` → `home`:
-  - send every open `on_arrival` task to `notify.mobile_app_statler` in one notification;
-  - wait 2 minutes, then announce them on the Kitchen Echo;
-  - complete them.
-- [ ] Guard against GPS flapping: only after at least 10 minutes away, and at most once per arrival.
+- [x] "remind me to X when I get home / when I'm home / as soon as I get home / when I get back" and "when I get home, remind me to X" create a task with no due date, notes `on_arrival: yes` (`reminder_parse` returns `arrival: 1`).
+- [x] `automation.reminder_when_i_get_home` (`reminder_on_arrival`), on `person.george_galt` → `home`:
+  - sends every open `on_arrival` task to `notify.mobile_app_statler` in one notification ("Welcome home. Reminders: ...");
+  - waits 2 minutes, then says them on the Kitchen Echo (`script.reminder_deliver`);
+  - completes them.
+- [x] Guard against GPS flapping: only after at least 10 minutes away (from `unknown`/`unavailable` doesn't count, so not after a restart); mode `single`, so at most once per arrival.
+- [x] Lists name them last ("... and call mom when you get home"); cancel finds them; "move" refuses them (cancel and set a new one).
 - [ ] "when I leave": add only if wanted.
 
 ### Phase 6: Later options (separate decisions)
