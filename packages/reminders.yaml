@@ -1,0 +1,156 @@
+# Voice reminders (design and phases: REMINDERS_PLAN.md).
+#
+# Home Tasks (Marketplace integration) keeps the reminders in its native list
+# "Reminders" (todo.reminders) and fires `home_tasks_task_reminder` at each
+# reminder's due moment. voice_commands/reminders.yaml creates them, with
+# "satellite: <entity>" in the task notes; this package says them out loud.
+
+input_text:
+  # The last reminder that went off, for "remind me again" (Phase 4).
+  reminder_last_title:
+    name: Last reminder
+    max: 255
+  reminder_last_satellite:
+    name: Last reminder satellite
+    max: 255
+
+script:
+  reminder_deliver:
+    alias: "Reminder: deliver"
+    description: >-
+      Say a reminder (chime, then twice) on the satellite that set it. If that
+      one is unavailable, on another satellite. When nobody is home, or no
+      satellite is available, push it to the phone instead.
+    mode: queued
+    fields:
+      message:
+        description: The reminder, e.g. "take out the trash"
+        required: true
+        selector:
+          text:
+      satellite:
+        description: assist_satellite entity that set it ('' = any)
+        selector:
+          entity:
+            domain: assist_satellite
+      prefix:
+        description: Spoken before the reminder (default "Reminder")
+        selector:
+          text:
+    sequence:
+      - variables:
+          lead: "{{ prefix | default('Reminder', true) }}"
+          usable: >-
+            {{ states.assist_satellite | rejectattr('state', 'in', ['unavailable', 'unknown'])
+               | map(attribute='entity_id') | list }}
+          target: >-
+            {{ satellite if satellite | default('') in usable else (usable | first | default('')) }}
+          away: "{{ states('zone.home') | int(0) == 0 }}"
+      - choose:
+          - conditions: "{{ away or target == '' }}"
+            sequence:
+              - action: notify.mobile_app_statler
+                data:
+                  title: "{{ lead }}"
+                  message: "{{ message[:1] | upper ~ message[1:] }}"
+              - action: logbook.log
+                data:
+                  name: Reminders
+                  message: >-
+                    "{{ message }}" sent to the phone ({{ 'nobody home' if away else 'no satellite available' }})
+        default:
+          - action: assist_satellite.announce
+            target:
+              entity_id: "{{ target }}"
+            data:
+              message: "{{ lead }}: {{ message }}. {{ lead }}: {{ message }}."
+              preannounce: true
+          - action: logbook.log
+            data:
+              name: Reminders
+              message: >-
+                "{{ message }}" announced on {{ state_attr(target, 'friendly_name') or target }}{{
+                '' if target == satellite else ' (the satellite that set it was unavailable)' }}
+
+automation:
+  - id: reminder_announce
+    alias: "Reminder: announce"
+    description: A reminder from the Home Tasks list "Reminders" is due; say it, then complete it.
+    mode: queued
+    max: 20
+    triggers:
+      - trigger: event
+        event_type: home_tasks_task_reminder
+        event_data:
+          list_name: Reminders
+    actions:
+      - variables:
+          title: "{{ trigger.event.data.task_title }}"
+          message: "{{ title[:1] | lower ~ title[1:] }}"
+          satellite: >-
+            {{ (trigger.event.data.notes | default('', true))
+               | regex_findall('satellite: (assist_satellite\.\S+)') | first | default('') }}
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.reminder_last_title
+        data:
+          value: "{{ message[:255] }}"
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.reminder_last_satellite
+        data:
+          value: "{{ satellite }}"
+      - action: script.reminder_deliver
+        data:
+          message: "{{ message }}"
+          satellite: "{{ satellite }}"
+      # A one-off reminder is done; a recurring one (Phase 3) moves on to its
+      # next occurrence when completed.
+      - action: home_tasks.complete_task
+        data:
+          list_name: Reminders
+          task_id: "{{ trigger.event.data.task_id }}"
+
+  - id: reminder_catch_up
+    alias: "Reminder: catch up after a restart"
+    description: >-
+      Home Tasks silently skips a reminder whose moment passed while Home
+      Assistant was down. Two minutes after a start, say the one-off reminders
+      that fell due in the last 70 minutes and are still open.
+    mode: single
+    triggers:
+      - trigger: homeassistant
+        event: start
+    actions:
+      - delay: 120
+      - action: home_tasks.get_tasks
+        data:
+          list_name: Reminders
+          status: open
+          due: today_or_overdue
+        response_variable: open_tasks
+      - variables:
+          # 'YYYY-MM-DD HH:MM' strings compare in time order
+          lo: "{{ (now() - timedelta(minutes=70)).strftime('%Y-%m-%d %H:%M') }}"
+          hi: "{{ now().strftime('%Y-%m-%d %H:%M') }}"
+          missed: >-
+            {% set ns = namespace(l=[]) %}
+            {% for t in open_tasks.tasks | default([]) if t.due_time and not t.recurrence_enabled %}
+              {% set due = t.due_date ~ ' ' ~ t.due_time %}
+              {% if lo <= due <= hi %}{% set ns.l = ns.l + [t] %}{% endif %}
+            {% endfor %}
+            {{ ns.l }}
+      - repeat:
+          for_each: "{{ missed }}"
+          sequence:
+            - action: script.reminder_deliver
+              data:
+                message: "{{ repeat.item.title[:1] | lower ~ repeat.item.title[1:] }}"
+                satellite: >-
+                  {{ (repeat.item.notes | default('', true))
+                     | regex_findall('satellite: (assist_satellite\.\S+)') | first | default('') }}
+                prefix: "While I was restarting, you had a reminder"
+            - action: home_tasks.complete_task
+              data:
+                list_name: Reminders
+                task_id: "{{ repeat.item.id }}"

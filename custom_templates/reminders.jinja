@@ -1,0 +1,264 @@
+{#- ##################################################################
+    Macros for the voice reminders (voice_commands/reminders.yaml,
+    packages/reminders.yaml; design in REMINDERS_PLAN.md).
+    Deployed to /config/custom_templates/ and used as
+      {% from 'reminders.jinja' import reminder_parse %}
+
+    Every macro returns JSON with string/number values only (a JSON
+    true/false/null would make HA leave the result as a plain string).
+    ################################################################## -#}
+
+{#- Number words speech-to-text may produce instead of digits. -#}
+{%- set _NUMS = {'a': 1, 'an': 1, 'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5,
+    'six': 6, 'seven': 7, 'eight': 8, 'nine': 9, 'ten': 10, 'eleven': 11, 'twelve': 12,
+    'fifteen': 15, 'twenty': 20, 'twenty five': 25, 'twenty-five': 25, 'thirty': 30,
+    'forty': 40, 'forty five': 45, 'forty-five': 45, 'fifty': 50, 'sixty': 60,
+    'ninety': 90, 'a couple of': 2, 'a couple': 2, 'a few': 3} -%}
+{%- set _NUM = '(\d+(?:\.\d+)?|a couple of|a couple|a few|an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty[- ]five|twenty|thirty|forty[- ]five|forty|fifty|sixty|ninety)' -%}
+{%- set _HOURW = '(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)' -%}
+{%- set _WD = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'] -%}
+{%- set _MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july',
+    'august', 'september', 'october', 'november', 'december'] -%}
+{%- set _MONTH = '(' ~ _MONTHS | join('|') ~ ')' -%}
+{%- set _POD = '(morning|afternoon|evening|night)' -%}
+
+{%- macro _n(x) -%}{{ (x | float(0)) if x | regex_match('^\d') else _NUMS.get(x, 0) }}{%- endmacro -%}
+
+{#- ------------------------------------------------------------------
+    _clauses(t): strip time clauses off the END of t, as many as there
+    are (at most one of each kind, in any order), and say what they were.
+      rest   what is left (the reminder text)
+      rel    minutes from now for "in 20 minutes" (-1 = none); rel_text
+      h, mi  "at 5:30" (-1 = none); ap 'am'/'pm'/''
+      pod    'morning'/'afternoon'/'evening'/'night'/''
+      day    ''/'today'/'tomorrow'/'dat' (day after tomorrow)/
+             'wd:<0-6>:<next|plain>'/'md:<month>:<day>'
+    ------------------------------------------------------------------ -#}
+{%- macro _clauses(t) -%}
+  {%- set ns = namespace(t=t | trim, rel=-1, rel_text='', h=-1, mi=0, ap='', pod='', day='') -%}
+  {%- for _ in range(5) -%}
+    {#- relative: in half an hour / in an hour and a half / in 2 and a half hours /
+        in 1 hour and 20 minutes / in 20 minutes / in 3 days -#}
+    {%- if ns.rel < 0 -%}
+      {%- set m = ns.t | regex_findall('(?:^|\s)(in\s+half\s+an?\s+hour)()$') -%}
+      {%- if m -%}{%- set ns.rel, ns.rel_text = 30, 'in half an hour' -%}{%- else -%}
+      {%- set m = ns.t | regex_findall('(?:^|\s)(in\s+' ~ _NUM ~ '\s+(?:and\s+a\s+half\s+hours?|hours?\s+and\s+a\s+half))$') -%}
+      {%- if m -%}{%- set ns.rel, ns.rel_text = ((_n(m[0][1]) | float + 0.5) * 60) | int, m[0][0] -%}{%- else -%}
+      {%- set m = ns.t | regex_findall('(?:^|\s)(in\s+' ~ _NUM ~ '\s+hours?\s+and\s+' ~ _NUM ~ '\s+min(?:ute)?s?)$') -%}
+      {%- if m -%}{%- set ns.rel, ns.rel_text = (_n(m[0][1]) | float * 60 + _n(m[0][2]) | float) | int, m[0][0] -%}{%- else -%}
+      {%- set m = ns.t | regex_findall('(?:^|\s)(in\s+' ~ _NUM ~ '\s+(min(?:ute)?s?|hours?|hrs?|days?|weeks?))$') -%}
+      {%- if m -%}
+        {%- set mult = {'m': 1, 'h': 60, 'd': 1440, 'w': 10080}[m[0][2][0]] -%}
+        {%- set ns.rel, ns.rel_text = (_n(m[0][1]) | float * mult) | round(0) | int, m[0][0] -%}
+      {%- endif -%}{%- endif -%}{%- endif -%}{%- endif -%}
+      {%- if m and ns.rel >= 0 -%}{%- set ns.t = ns.t[:ns.t | length - m[0][0] | length] | trim -%}{%- endif -%}
+    {%- endif -%}
+    {#- clock time: at 5 / at 5:30 pm / at 17:30 / at five thirty / at noon -#}
+    {%- if ns.h < 0 -%}
+      {%- set m = ns.t | regex_findall('(?:^|\s)(at\s+(?:12\s+)?(noon|midday|midnight))$') -%}
+      {%- if m -%}
+        {%- set ns.h, ns.mi, ns.ap = (0 if m[0][1] == 'midnight' else 12), 0, 'x' -%}
+      {%- else -%}
+        {%- set m = ns.t | regex_findall('(?:^|\s)(at\s+(\d{1,2})(?:[:.](\d{2}))?(?:\s*(am|pm))?(?:\s+o\'?clock)?)$') -%}
+        {%- if m -%}
+          {%- set ns.h, ns.mi, ns.ap = m[0][1] | int, m[0][2] | int(0), m[0][3] -%}
+        {%- else -%}
+          {%- set m = ns.t | regex_findall('(?:^|\s)(at\s+' ~ _HOURW ~ '(?:\s+(fifteen|thirty|forty[- ]five|o\'?clock))?(?:\s+(am|pm))?)$') -%}
+          {%- if m -%}
+            {%- set ns.h, ns.mi, ns.ap = _n(m[0][1]) | float | int, {'fifteen': 15, 'thirty': 30}.get(m[0][2], 45 if m[0][2].startswith('forty') else 0), m[0][3] -%}
+          {%- endif -%}
+        {%- endif -%}
+      {%- endif -%}
+      {%- if m and ns.h >= 0 -%}{%- set ns.t = ns.t[:ns.t | length - m[0][0] | length] | trim -%}{%- endif -%}
+    {%- endif -%}
+    {#- part of day on its own: tonight / this morning / in the evening / at night -#}
+    {%- if ns.pod == '' -%}
+      {%- set m = ns.t | regex_findall('(?:^|\s)((?:this|in\s+the)\s+(morning|afternoon|evening)|(tonight)|at\s+(night))$') -%}
+      {%- if m -%}
+        {%- set ns.pod = m[0][1] or ('night' if (m[0][2] or m[0][3]) else '') -%}
+        {%- if m[0][2] and ns.day == '' -%}{%- set ns.day = 'today' -%}{%- endif -%}
+        {%- if m[0][0].startswith('this') and ns.day == '' -%}{%- set ns.day = 'today' -%}{%- endif -%}
+        {%- set ns.t = ns.t[:ns.t | length - m[0][0] | length] | trim -%}
+      {%- endif -%}
+    {%- endif -%}
+    {#- day: today / tomorrow [morning] / the day after tomorrow / [on] [next] friday [evening] /
+        on december 20th / on the 20th [of december] / on 20 december -#}
+    {%- if ns.day == '' -%}
+      {%- set m = ns.t | regex_findall('(?:^|\s)((the\s+)?day\s+after\s+tomorrow)$') -%}
+      {%- if m -%}{%- set ns.day = 'dat' -%}{%- else -%}
+      {%- set m = ns.t | regex_findall('(?:^|\s)((today|tomorrow)(?:\s+' ~ _POD ~ ')?)$') -%}
+      {%- if m -%}
+        {%- set ns.day = m[0][1] -%}{%- if m[0][2] and ns.pod == '' -%}{%- set ns.pod = m[0][2] -%}{%- endif -%}
+      {%- else -%}
+      {%- set m = ns.t | regex_findall('(?:^|\s)((?:on\s+)?(?:(next|this|this\s+coming)\s+)?(' ~ _WD | join('|') ~ ')(?:\s+' ~ _POD ~ ')?)$') -%}
+      {%- if m -%}
+        {%- set ns.day = 'wd:' ~ _WD.index(m[0][2]) ~ ':' ~ ('next' if m[0][1] == 'next' else 'plain') -%}
+        {%- if m[0][3] and ns.pod == '' -%}{%- set ns.pod = m[0][3] -%}{%- endif -%}
+      {%- else -%}
+      {%- set m = ns.t | regex_findall('(?:^|\s)(on\s+' ~ _MONTH ~ '\s+(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)?)$') -%}
+      {%- if m -%}{%- set ns.day = 'md:' ~ (_MONTHS.index(m[0][1]) + 1) ~ ':' ~ m[0][2] -%}{%- else -%}
+      {%- set m = ns.t | regex_findall('(?:^|\s)(on\s+(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)?(?:\s+(?:of\s+)?' ~ _MONTH ~ ')?)$') -%}
+      {%- if m -%}{%- set ns.day = 'md:' ~ ((_MONTHS.index(m[0][2]) + 1) if m[0][2] else 0) ~ ':' ~ m[0][1] -%}
+      {%- endif -%}{%- endif -%}{%- endif -%}{%- endif -%}{%- endif -%}
+      {%- if m and ns.day != '' -%}{%- set ns.t = ns.t[:ns.t | length - m[0][0] | length] | trim -%}{%- endif -%}
+    {%- endif -%}
+  {%- endfor -%}
+  {{- {'rest': ns.t, 'rel': ns.rel, 'rel_text': ns.rel_text, 'h': ns.h, 'mi': ns.mi,
+       'ap': ns.ap, 'pod': ns.pod, 'day': ns.day} | tojson -}}
+{%- endmacro -%}
+
+{#- ------------------------------------------------------------------
+    _turn(x): the reminder as it is spoken back ("my pills" -> "your pills").
+    ------------------------------------------------------------------ -#}
+{%- macro _turn(x) -%}
+  {{- (' ' ~ x ~ ' ') | replace(' i am ', ' you are ') | replace(" i'm ", " you're ")
+      | replace(" i've ", " you've ") | replace(" i'll ", " you'll ") | replace(' i ', ' you ')
+      | replace(' myself ', ' yourself ') | replace(' my ', ' your ') | replace(' mine ', ' yours ')
+      | replace(' me ', ' you ') | trim -}}
+{%- endmacro -%}
+
+{#- ------------------------------------------------------------------
+    reminder_say_time(date, time, now_iso=''): "today at 5 PM",
+    "tomorrow at 9:30 AM", "on Friday at noon", "on Friday, December 26 at 8 AM".
+    ------------------------------------------------------------------ -#}
+{%- macro reminder_say_time(date, time, now_iso='') -%}
+  {%- set n = as_datetime(now_iso) if now_iso else now() -%}
+  {%- set d = as_datetime(date ~ 'T' ~ time ~ ':00') -%}
+  {%- set h, mi = d.hour, d.minute -%}
+  {%- set t = 'noon' if (h, mi) == (12, 0) else ('midnight' if (h, mi) == (0, 0) else
+      ((((h + 11) % 12 + 1) | string) ~ ((':%02d' | format(mi)) if mi else '') ~ (' PM' if h >= 12 else ' AM'))) -%}
+  {%- set days = (d.date() - n.date()).days -%}
+  {%- set ds = 'today' if days == 0 else ('tomorrow' if days == 1 else
+      ('on ' ~ _WD[d.weekday()] | capitalize if days < 7 else
+      'on ' ~ _WD[d.weekday()] | capitalize ~ ', ' ~ _MONTHS[d.month - 1] | capitalize ~ ' ' ~ d.day)) -%}
+  {{- ds ~ ' at ' ~ t -}}
+{%- endmacro -%}
+
+{#- ------------------------------------------------------------------
+    reminder_parse(request, now_iso=''): read a spoken reminder request,
+    the words after "remind me" ("to take out the trash at 5 pm",
+    "in 20 minutes to call mom", "about the dentist tomorrow at 9").
+    Returns
+      error  '' or a sentence to speak (nothing is created then)
+      task   the reminder, turned round to "you" ("take your pills")
+      date   YYYY-MM-DD, time HH:MM (local)
+      say    when, as spoken back ("in 20 minutes", "tomorrow at 5 PM")
+    now_iso pins "now" for tests.
+    Rules: a bare hour without am/pm is the next one to come, but 12 and
+    1-5 are always noon/PM ("at 7" said at 3 PM is 7 PM, said at 9 PM is
+    7 AM tomorrow; "at 2" said at 3 PM is 2 PM tomorrow); with a day it is
+    7-11 AM, 12 noon, 1-6 PM. A part
+    of the day without a time: morning 9 AM, afternoon 3 PM, evening 6 PM,
+    night 8 PM. A time already past today moves to tomorrow unless "today"
+    was said.
+    ------------------------------------------------------------------ -#}
+{%- macro reminder_parse(request, now_iso='') -%}
+  {%- set n = as_datetime(now_iso) if now_iso else now() -%}
+  {#- normalise: lower case, "p.m." -> "pm", no punctuation except : ' - and decimal points -#}
+  {%- set s = ' ' ~ (request | lower | replace('’', "'")) ~ ' ' -%}
+  {%- set s = s | regex_replace('(\d)\s*([ap])\.?\s?m\.?(?=[^a-z])', '\\1 \\2m') -%}
+  {%- set s = s | regex_replace("[^a-z0-9:'. -]", ' ') | regex_replace('\.(?!\d)', ' ') -%}
+  {%- set s = s | regex_replace('\s+', ' ') | trim -%}
+  {%- set s = s | regex_replace('^(?:too|2) ', 'to ') -%}
+  {%- set ns = namespace(err='', task='', lead='') -%}
+  {%- if s | regex_match('^(to|about|that) ') -%}
+    {%- set body = s | regex_replace('^(to|about|that) ', '') -%}
+  {%- else -%}
+    {#- "at 5 pm to call mom", "for tomorrow at 9 to ...", "in 20 minutes about ..." -#}
+    {%- set m = s | regex_replace('^for ', '') | regex_findall('^(.+?) (?:to|about|that) (.+)$') -%}
+    {%- if m -%}{%- set ns.lead = m[0][0] -%}{%- set body = m[0][1] -%}{%- else -%}{%- set body = '' -%}{%- endif -%}
+  {%- endif -%}
+  {%- set c = _clauses(body) | from_json -%}
+  {%- if ns.lead -%}
+    {%- set l = _clauses(ns.lead) | from_json -%}
+    {%- if l.rest != '' -%}{%- set ns.err = "Sorry, I didn't understand when." -%}{%- endif -%}
+    {%- set c = {'rest': c.rest,
+        'rel': l.rel if l.rel >= 0 else c.rel, 'rel_text': l.rel_text or c.rel_text,
+        'h': l.h if l.h >= 0 else c.h, 'mi': l.mi if l.h >= 0 else c.mi, 'ap': l.ap if l.h >= 0 else c.ap,
+        'pod': l.pod or c.pod, 'day': l.day or c.day} -%}
+  {%- endif -%}
+  {%- set ns.task = _turn(c.rest) -%}
+  {%- if ns.task == '' and not ns.err -%}{%- set ns.err = "Sorry, I didn't catch what to remind you about." -%}{%- endif -%}
+  {%- set ns.due = none -%}
+  {%- set ns.say = '' -%}
+  {%- if not ns.err and c.rel >= 0 -%}
+    {%- if c.h >= 0 or c.day -%}{%- set ns.err = "Sorry, give me either a time or how long from now, not both." -%}
+    {%- elif c.rel < 1 -%}{%- set ns.err = "Sorry, a reminder needs to be at least a minute away." -%}
+    {%- else -%}
+      {%- set d = n + timedelta(minutes=c.rel) -%}
+      {#- whole minutes, rounded up, so it never goes off early -#}
+      {%- set ns.due = d.replace(second=0, microsecond=0) + timedelta(minutes=1 if d.second or d.microsecond else 0) -%}
+      {%- set ns.say = c.rel_text -%}
+    {%- endif -%}
+  {%- elif not ns.err -%}
+    {#- the date, if a day was named -#}
+    {%- set ns.date = none -%}
+    {%- set ns.wd_plain = false -%}
+    {%- if c.day == 'today' -%}{%- set ns.date = n.date() -%}
+    {%- elif c.day == 'tomorrow' -%}{%- set ns.date = n.date() + timedelta(days=1) -%}
+    {%- elif c.day == 'dat' -%}{%- set ns.date = n.date() + timedelta(days=2) -%}
+    {%- elif c.day.startswith('wd:') -%}
+      {%- set p = c.day.split(':') -%}
+      {%- set delta = (p[1] | int - n.weekday()) % 7 -%}
+      {%- set ns.date = n.date() + timedelta(days=(7 if delta == 0 and p[2] == 'next' else delta)) -%}
+      {%- set ns.wd_plain = delta == 0 and p[2] == 'plain' -%}
+    {%- elif c.day.startswith('md:') -%}
+      {%- set p = c.day.split(':') -%}
+      {%- set mo = p[1] | int if p[1] | int else n.month -%}
+      {%- set dd = p[2] | int -%}
+      {%- set cand = as_datetime('%04d-%02d-%02d' | format(n.year, mo, dd), none) -%}
+      {%- if cand is none -%}{%- set ns.err = "Sorry, that isn't a date I know." -%}
+      {%- else -%}
+        {%- if cand.date() < n.date() -%}
+          {%- set cand = as_datetime(('%04d-%02d-%02d' | format(n.year + 1, mo, dd)) if p[1] | int
+              else ('%04d-%02d-%02d' | format(n.year + (1 if mo == 12 else 0), mo % 12 + 1, dd)), none) -%}
+        {%- endif -%}
+        {%- if cand is none -%}{%- set ns.err = "Sorry, that isn't a date I know." -%}{%- else -%}{%- set ns.date = cand.date() -%}{%- endif -%}
+      {%- endif -%}
+    {%- endif -%}
+    {#- the time of day -#}
+    {%- set ns.hm = none -%}
+    {%- if not ns.err and c.h >= 0 -%}
+      {%- set h = c.h -%}
+      {%- if c.ap == 'x' -%}{%- set ns.hm = (h, 0) -%}
+      {%- elif c.ap -%}
+        {%- if h < 1 or h > 12 or c.mi > 59 -%}{%- set ns.err = "Sorry, I didn't understand the time." -%}
+        {%- else -%}{%- set ns.hm = (h % 12 + (12 if c.ap == 'pm' else 0), c.mi) -%}{%- endif -%}
+      {%- elif h > 23 or c.mi > 59 -%}{%- set ns.err = "Sorry, I didn't understand the time." -%}
+      {%- elif h == 0 or h >= 13 -%}{%- set ns.hm = (h, c.mi) -%}
+      {%- elif c.pod == 'morning' -%}{%- set ns.hm = (h % 12, c.mi) -%}
+      {%- elif c.pod in ('afternoon', 'evening') or (c.pod == 'night' and h != 12) -%}{%- set ns.hm = (h % 12 + 12, c.mi) -%}
+      {%- elif c.pod == 'night' -%}{%- set ns.hm = (0, c.mi) -%}
+      {%- elif ns.date is not none -%}{%- set ns.hm = (h if 7 <= h <= 12 else h + 12, c.mi) -%}
+      {%- else -%}
+        {#- no day, no am/pm: the next one to come -#}
+        {%- set am = n.replace(hour=h % 12, minute=c.mi, second=0, microsecond=0) -%}
+        {%- set pm = am + timedelta(hours=12) -%}
+        {%- set cands = [pm, pm + timedelta(days=1)] + ([am, am + timedelta(days=1)] if 6 <= h % 12 <= 11 else []) -%}
+        {%- set opts = cands | select('gt', n) | sort | list -%}
+        {%- set ns.hm = (opts[0].hour, opts[0].minute) -%}
+      {%- endif -%}
+    {%- elif not ns.err and c.pod -%}
+      {%- set ns.hm = ({'morning': 9, 'afternoon': 15, 'evening': 18, 'night': 20}[c.pod], 0) -%}
+    {%- elif not ns.err -%}
+      {%- set ns.err = "Sorry, I need a time as well, like: remind me to call mom at 5 PM." -%}
+    {%- endif -%}
+    {#- put them together -#}
+    {%- if not ns.err -%}
+      {%- set day0 = ns.date if ns.date is not none else n.date() -%}
+      {%- set due = n.replace(year=day0.year, month=day0.month, day=day0.day, hour=ns.hm[0], minute=ns.hm[1], second=0, microsecond=0) -%}
+      {%- if due <= n -%}
+        {%- if ns.date is none or ns.wd_plain -%}{%- set due = due + timedelta(days=(1 if ns.date is none else 7)) -%}
+        {%- else -%}{%- set ns.err = "Sorry, that time has already passed." -%}{%- endif -%}
+      {%- endif -%}
+      {%- set ns.due = due -%}
+    {%- endif -%}
+  {%- endif -%}
+  {%- if not ns.err -%}
+    {%- set date, time = ns.due.strftime('%Y-%m-%d'), ns.due.strftime('%H:%M') -%}
+    {%- set say = ns.say or reminder_say_time(date, time, now_iso) -%}
+    {{- {'error': '', 'task': ns.task, 'date': date, 'time': time, 'say': say} | tojson -}}
+  {%- else -%}
+    {{- {'error': ns.err, 'task': ns.task, 'date': '', 'time': '', 'say': ''} | tojson -}}
+  {%- endif -%}
+{%- endmacro -%}
