@@ -26,7 +26,18 @@
     - if: "{{ (trigger.slots.request | default('')) == '' }}"
       then:
         - set_conversation_response: "Tell me the whole reminder at once, like: remind me to call mom at 5 PM."
-      else:
+    # "remind me again [in 20 minutes]": snooze the last reminder (Phase 4)
+    - if: "{{ (trigger.slots.request | default('') | lower).split(' ')[0] == 'again' }}"
+      then:
+        - action: script.reminder_snooze
+          data:
+            when: "{{ trigger.slots.request }}"
+            satellite: "{{ satellite }}"
+          response_variable: snooze
+        - set_conversation_response: "{{ snooze.speech }}"
+        - stop: snoozed
+    - if: "{{ (trigger.slots.request | default('')) != '' }}"
+      then:
         - if: "{{ r.error != '' }}"
           then:
             - set_conversation_response: "{{ r.error }}"
@@ -40,6 +51,29 @@
                          'notes': 'satellite: ' ~ satellite ~ ('\nrepeat: ' ~ r.repeat if r.repeat else '')},
                         **r.rec) }}
             - set_conversation_response: "Okay, I'll remind you to {{ r.task }} {{ r.say }}."
+
+# ##################################################
+# Phase 4: "snooze [it] [for 20 minutes]" (and "remind me again ..." in
+# voice_set_reminder): script.reminder_snooze repeats the last reminder.
+# ##################################################
+- id: "voice_snooze_reminder"
+  alias: "Voice: Snooze a reminder"
+  trigger:
+    - platform: conversation
+      command:
+        - "snooze [it|that|this|the reminder|my reminder]"
+        - "snooze [it|that|this|the reminder|my reminder] {when}"
+  variables:
+    satellite: >-
+      {{ (device_entities(trigger.device_id) | select('match', 'assist_satellite\.') | first | default(''))
+         if trigger.device_id else '' }}
+  action:
+    - action: script.reminder_snooze
+      data:
+        when: "{{ trigger.slots.when | default('') }}"
+        satellite: "{{ satellite }}"
+      response_variable: snooze
+    - set_conversation_response: "{{ snooze.speech }}"
 
 # ##################################################
 # Phase 2: list, cancel, change. Matching and wording are in

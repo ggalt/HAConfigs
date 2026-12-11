@@ -13,6 +13,10 @@ input_text:
   reminder_last_satellite:
     name: Last reminder satellite
     max: 255
+  # When it went off (ISO); "snooze" works for 30 minutes after it.
+  reminder_last_at:
+    name: Last reminder time
+    max: 64
   # "cancel all my reminders" waits here for "yes, cancel all my reminders"
   # (value: the time it was asked, ISO; valid for 60 seconds).
   reminder_confirm:
@@ -20,6 +24,62 @@ input_text:
     max: 64
 
 script:
+  reminder_snooze:
+    alias: "Reminder: snooze"
+    description: >-
+      "Snooze" / "remind me again [in N minutes]": repeat the last reminder that
+      went off (within 30 minutes) as a one-off reminder, 10 minutes from now
+      unless another time is given. Returns {speech}, what to say.
+    mode: queued
+    fields:
+      when:
+        description: '"in 20 minutes", "for an hour", "10 minutes", "at 5 pm", or "" for 10 minutes'
+        selector:
+          text:
+      satellite:
+        description: assist_satellite entity that asked ('' = where the reminder went off)
+        selector:
+          text:
+    sequence:
+      - variables:
+          title: "{{ states('input_text.reminder_last_title') }}"
+          fresh: >-
+            {% set at = as_datetime(states('input_text.reminder_last_at'), none) %}
+            {{ at is not none and title not in ['', 'unknown', 'unavailable']
+               and (now() - at).total_seconds() < 1800 }}
+          w: >-
+            {% set w = (when | default('', true) | lower | trim) | regex_replace('^(again|later)\\s*', '') | trim %}
+            {% set w = w | regex_replace('^(for|in)\\s+', '') %}
+            {% if w in ['', 'later', 'again', 'it', 'that', 'the reminder', 'my reminder'] %}in 10 minutes
+            {% elif w | regex_match('^(\\d|a |an |half|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|forty|fifty|sixty)') %}in {{ w }}
+            {% else %}{{ w }}{% endif %}
+          r: >-
+            {% from 'reminders.jinja' import reminder_parse %}{{ reminder_parse('to ' ~ title ~ ' ' ~ w) }}
+          target: >-
+            {{ satellite if satellite else states('input_text.reminder_last_satellite') | replace('unknown', '') }}
+      - if: "{{ not fresh }}"
+        then:
+          - variables:
+              result: {speech: "There's no reminder to snooze."}
+        else:
+          - if: "{{ r.error != '' or r.rec }}"
+            then:
+              - variables:
+                  result: {speech: "Sorry, I didn't understand when. Try: remind me again in 10 minutes."}
+            else:
+              - action: home_tasks.add_task
+                data:
+                  list_name: Reminders
+                  title: "{{ r.task[:1] | upper ~ r.task[1:] }}"
+                  due_date: "{{ r.date }}"
+                  due_time: "{{ r.time }}"
+                  reminders: "0"
+                  notes: "satellite: {{ target }}"
+              - variables:
+                  result: {speech: "Okay, I'll remind you again {{ r.say }}."}
+      - stop: snoozed
+        response_variable: result
+
   reminder_deliver:
     alias: "Reminder: deliver"
     description: >-
@@ -165,6 +225,11 @@ automation:
           entity_id: input_text.reminder_last_satellite
         data:
           value: "{{ satellite }}"
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.reminder_last_at
+        data:
+          value: "{{ now().isoformat() }}"
       - action: script.reminder_deliver
         data:
           message: "{{ message }}"

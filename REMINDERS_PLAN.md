@@ -1,7 +1,7 @@
 # Voice reminders: plan
 
 Goal: Alexa-style reminders on the Home Assistant voice satellites (Kitchen Echo,
-Waveshare panel). Plan written 2026-12-11. Phases 0, 1 and 2 done the same day; Phase 3 is next.
+Waveshare panel). Plan written 2026-12-11. Phases 0, 1, 2 and 3 done the same day; Phase 4 is next.
 
 ## 1. Decisions (2026-12-11)
 
@@ -161,9 +161,20 @@ voice ──▶ voice_commands/reminders.yaml (conversation triggers, local)
 - [x] **Presence (found and fixed 2026-12-11):** `person.george_galt` also followed `device_tracker.george_galts_ipad`, which reports from ~3,900 km away, so each iPad update marked the person away and reminders went to the phone. The user had the iPad removed from the person (websocket `person/update`); only `device_tracker.ggiphonexs` (Statler) counts now, and the person shows `home`.
 
 ### Phase 3: Recurring
-- [ ] Parse every day / weekday / weekend, one or more named days, every other week, the Nth or last day of the month, and "every year on …" into `recurrence_*` fields. Default time when none is given: 9:00 AM (Alexa asks; Phase 6).
-- [ ] Optional end: "for 6 weeks", "until March 1" → `recurrence_max_count` / `recurrence_end_date`.
-- [ ] Check that completing an occurrence moves it to the next one and re-arms the reminder. List and cancel say "every Sunday at 9 PM". Cancel removes the series. "skip the next one" is optional.
+- [x] Parse every day / weekday / weekend, one or more named days ("every Monday, Wednesday and Friday", "on Sundays"), every other week / Tuesday, every N days / weeks / months, every morning / night, the Nth or last day of the month, the first Thursday of the month, and "every year on March 14" / "every December 20th" into `recurrence_*` fields. Default time 9:00 AM (Alexa asks; Phase 6). A bare hour follows the with-a-day rule (7-11 AM, 12-6 PM). A start day ("every Monday starting next week") is refused for now.
+- [x] Optional end: "for 6 weeks" → `recurrence_end_date` (a month counts as 30 days), "10 times" → `recurrence_max_count`, "until March 1" → `recurrence_end_date`.
+- [x] Completing an occurrence moves it to the next one and re-arms the reminder (tested with an hourly series).
+- [x] List and cancel say "every Sunday at 9 PM" (kept in the task's notes as `repeat: ...`); "what's my next reminder" gives the next date. Cancel removes the series. "move my X reminder to 9:30" keeps the days and changes the time.
+- [ ] "skip the next one": not done (optional).
+
+**How a series runs in Home Tasks (v2.5.3):**
+- Tasks are created with `recurrence_anchor: due` (the next occurrence is on the due grid, not counted from when it was completed) and `recurrence_time`.
+- Completing a repeating task moves `due_date` to the next occurrence at once, but the task stays `completed` until it reopens at that moment. Its reminder is scheduled for the new due date, and fires even while the task is completed.
+- `reminder_announce` completes the task after announcing it. If the reopen and the reminder fired at the same moment, our completion could hit a task that is still completed (a no-op: the series would reopen and stop advancing). So tasks get `recurrence_reopen_lead: 1`: they reopen a minute before they're due, and our completion advances them.
+- `get_tasks` with `status: open` leaves out a completed repeating task, so list, cancel and change read `status: all` and keep tasks that are open or repeating (`_upcoming`).
+- `get_tasks` (the service) returns only `recurrence_enabled`; the websocket `home_tasks/get_tasks` with `list_id` returns every `recurrence_*` field.
+- `todo.remove_item` refuses a repeating task: switch `recurrence_enabled` off with `update_task` first.
+- After a restart, Home Tasks skips missed reminders. The catch-up announces those due in the last 70 minutes and completes every older overdue repeating task, which moves it to its next future occurrence (due-anchored: missed slots are skipped).
 
 ### Phase 4: Snooze
 - [ ] The announcement stores the title and satellite in the `input_text` helpers. "Remind me again in N minutes" or "snooze [for N minutes]" within 30 minutes adds a one-off reminder for N minutes from now (default 10) on the same satellite. If none went off in that time: "There's no reminder to snooze."

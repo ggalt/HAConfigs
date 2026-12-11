@@ -43,7 +43,7 @@ Since 2026-12-09 both satellites (Kitchen Echo and Waveshare panel) use the pipe
 
 ### Voice reminders (`reminders.yaml` ×2, `custom_templates/reminders.jinja`)
 
-Alexa-style reminders; design, decisions and phases in `REMINDERS_PLAN.md` (keep its checkboxes current). Phases 1 (one-time reminders) and 2 (list, cancel, change) are live since 2026-12-11.
+Alexa-style reminders; design, decisions and phases in `REMINDERS_PLAN.md` (keep its checkboxes current). Phases 1 (one-time reminders), 2 (list, cancel, change) and 3 (repeating) are live since 2026-12-11.
 
 - **Store and timer:** the Home Tasks integration (Marketplace, v2.5.3), native list "Reminders" (`todo.reminders`). Tasks are created with `home_tasks.add_task` (`reminders: "0"`, notes `satellite: <assist_satellite entity>`); Home Tasks fires `home_tasks_task_reminder` at the due second. It has no delete action: use `todo.remove_item`.
 - **Voice** (`voice_commands/reminders.yaml`): one automation, "remind me {request}" and "(set|create|add|make) a reminder {request}". It takes every reminder request, so none reach the LLM or the built-in timer ("remind me to X in N minutes" is a `HassStartTimer` sentence). Errors are plain statements.
@@ -56,7 +56,8 @@ Alexa-style reminders; design, decisions and phases in `REMINDERS_PLAN.md` (keep
   - "cancel all my reminders" stores the time in `input_text.reminder_confirm`, and "yes, cancel all my reminders" within 60 seconds does it.
   - "move/change my X reminder to <when>" uses `reminder_reparse`: only a day keeps the old time, only a time keeps the old day. `home_tasks.update_task` re-arms the reminder (tested: it went off once, at the new time).
   - "the reminder to X to Y" can match "{name} reminder to {when}" with name "the": the automation then splits `when` at its last " to ".
-- **Jinja string escapes:** in a `.jinja` file, `'\b'` in a string literal becomes a backspace and `'\1'` a control character before the regex sees them. Write `'\\b'` and `'\\1'`. `'\d'` and `'\s'` survive only because they aren't string escapes.
+- **Repeating** (Phase 3): "every day / weekday / weekend / Sunday / other Tuesday / 3 months at ...", "on Sundays", "the 1st / last day / first Thursday of every month", "every year on March 14", with "for 6 weeks", "10 times", "until March 1". `reminder_parse` returns `rec` (the `recurrence_*` fields, passed to `add_task`) and `repeat` (stored in the notes as `repeat: every Sunday at 9 PM`, which lists and cancels read). How Home Tasks runs a series, and why tasks reopen a minute early (`recurrence_reopen_lead: 1`), is in `REMINDERS_PLAN.md` Phase 3. Key points: a completed repeating task stays completed until its next occurrence, so read with `get_tasks` `status: all`; `todo.remove_item` refuses a repeating task until `recurrence_enabled` is false; the websocket `home_tasks/get_tasks` (`list_id`) shows the recurrence fields the service hides.
+- **Jinja string escapes:** in a `.jinja` file, `'\b'` in a string literal becomes a backspace and `'\1'` a control character before the regex sees them. Write `'\\b'` and `'\\1'`, and `'\\g<1>'` when a digit follows (`'\\1' ~ '9:30'` is group 19). `'\d'` and `'\s'` survive only because they aren't string escapes.
 - **Automation variables are stored as strings:** compute a datetime and use it in the same template; one variable can't hand a datetime to the next.
 - **Testing:** `test-pipeline.py` (voice-assistant-llm) creates real reminders; a 1-minute one goes off on the device it came from. Remove leftovers with `todo.remove_item`.
 
