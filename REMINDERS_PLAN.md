@@ -158,7 +158,7 @@ voice ──▶ voice_commands/reminders.yaml (conversation triggers, local)
 - [x] Change: "move / change / reschedule my X reminder to <when>" and "… the reminder to/about X to <when>" (`reminder_reparse`, `home_tasks.update_task`). Only a day keeps the old time; only a time keeps the old day.
 - [x] Tested end to end through "Local + LLM" as the Kitchen Echo: list, tomorrow, next, ambiguous cancel, misspelled cancel, move to a time, move to a day, cancel all with confirmation. A moved reminder went off once, at its new time.
   - Bugs found and fixed: Jinja turned `'\b'` into a backspace; an automation variable lost its datetime type; "the reminder to X to Y" split wrongly.
-- [ ] **Presence (found 2026-12-11):** `person.george_galt` also follows `device_tracker.george_galts_ipad`, which reports from ~3,900 km away. Each iPad update marks the person away, and reminders then go to the phone. Decide whether the iPad should count (see Phase 5).
+- [x] **Presence (found and fixed 2026-12-11):** `person.george_galt` also followed `device_tracker.george_galts_ipad`, which reports from ~3,900 km away, so each iPad update marked the person away and reminders went to the phone. The user had the iPad removed from the person (websocket `person/update`); only `device_tracker.ggiphonexs` (Statler) counts now, and the person shows `home`.
 
 ### Phase 3: Recurring
 - [ ] Parse every day / weekday / weekend, one or more named days, every other week, the Nth or last day of the month, and "every year on …" into `recurrence_*` fields. Default time when none is given: 9:00 AM (Alexa asks; Phase 6).
