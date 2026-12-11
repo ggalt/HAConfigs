@@ -67,6 +67,22 @@ script:
               - variables:
                   result: {speech: "Sorry, I didn't understand when. Try: remind me again in 10 minutes."}
             else:
+              # A second snooze replaces the first one's pending reminder.
+              - action: home_tasks.get_tasks
+                data:
+                  list_name: Reminders
+                  status: open
+                response_variable: open_tasks
+              - repeat:
+                  for_each: >-
+                    {{ open_tasks.tasks | default([]) | selectattr('notes', 'search', 'snoozed: yes')
+                       | selectattr('title', 'eq', r.task[:1] | upper ~ r.task[1:]) | map(attribute='id') | list }}
+                  sequence:
+                    - action: todo.remove_item
+                      target:
+                        entity_id: todo.reminders
+                      data:
+                        item: "{{ repeat.item }}"
               - action: home_tasks.add_task
                 data:
                   list_name: Reminders
@@ -74,7 +90,7 @@ script:
                   due_date: "{{ r.date }}"
                   due_time: "{{ r.time }}"
                   reminders: "0"
-                  notes: "satellite: {{ target }}"
+                  notes: "satellite: {{ target }}\nsnoozed: yes"
               - variables:
                   result: {speech: "Okay, I'll remind you again {{ r.say }}."}
       - stop: snoozed
