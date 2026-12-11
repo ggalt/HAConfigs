@@ -1,7 +1,7 @@
 # Voice reminders: plan
 
 Goal: Alexa-style reminders on the Home Assistant voice satellites (Kitchen Echo,
-Waveshare panel). Plan written 2026-12-11. Phases 0 and 1 done the same day; Phase 2 is next.
+Waveshare panel). Plan written 2026-12-11. Phases 0, 1 and 2 done the same day; Phase 3 is next.
 
 ## 1. Decisions (2026-12-11)
 
@@ -147,14 +147,18 @@ voice ──▶ voice_commands/reminders.yaml (conversation triggers, local)
   - **"at 3:55" without am/pm failed.** Whisper writes it "355"; "355", "3 55" and "1130" are now read as times.
   - **Found while testing:** reminders due together on both satellites played one after the other (queued mode). The script and automation now run in parallel; checked with two reminders due the same second.
 
-### Phase 2: List, cancel, change
-- [ ] "What are my reminders" from `home_tasks.get_tasks`, sorted by due time. Read the next five, then "and N more". Filters for today, tomorrow and this week. Location reminders are read as "when you get home: …".
-- [ ] Cancel by name:
-  - match words in the title, ignoring case, "the" and "my";
-  - one match: remove it and say which;
-  - several: name them and ask for the full name, as a statement, not a question;
-  - "cancel all my reminders": say how many and require "yes, cancel all" (two-step, using a 30-second `input_boolean` as the pending state).
-- [ ] Change: "move my dentist reminder to 6 pm / to tomorrow at 9" → `home_tasks.update_task`.
+### Phase 2: List, cancel, change (done 2026-12-11)
+- [x] "What are my reminders [today / tomorrow / this week]", "what's my next reminder": up to five, soonest first, then "and N more" (`reminder_list_text`). Location reminders will be added with Phase 5.
+- [x] Cancel by name (`reminder_find`):
+  - matching: exact words > all words > first three letters (so "dennist bill" finds "pay the dentist bill") > any word except common verbs;
+  - one match is removed and named;
+  - several are named, with "say more of the name";
+  - "cancel all my reminders" asks for "yes, cancel all my reminders" within 60 seconds (`input_text.reminder_confirm`).
+  - The plan said an `input_boolean`; a timestamp in an `input_text` needed no timer.
+- [x] Change: "move / change / reschedule my X reminder to <when>" and "… the reminder to/about X to <when>" (`reminder_reparse`, `home_tasks.update_task`). Only a day keeps the old time; only a time keeps the old day.
+- [x] Tested end to end through "Local + LLM" as the Kitchen Echo: list, tomorrow, next, ambiguous cancel, misspelled cancel, move to a time, move to a day, cancel all with confirmation. A moved reminder went off once, at its new time.
+  - Bugs found and fixed: Jinja turned `'\b'` into a backspace; an automation variable lost its datetime type; "the reminder to X to Y" split wrongly.
+- [ ] **Presence (found 2026-12-11):** `person.george_galt` also follows `device_tracker.george_galts_ipad`, which reports from ~3,900 km away. Each iPad update marks the person away, and reminders then go to the phone. Decide whether the iPad should count (see Phase 5).
 
 ### Phase 3: Recurring
 - [ ] Parse every day / weekday / weekend, one or more named days, every other week, the Nth or last day of the month, and "every year on …" into `recurrence_*` fields. Default time when none is given: 9:00 AM (Alexa asks; Phase 6).
