@@ -157,8 +157,9 @@
         - "yes [please] (cancel|delete|remove|clear) them [all]"
   action:
     - variables:
-        asked: "{{ as_datetime(states('input_text.reminder_confirm'), none) }}"
-        fresh: "{{ asked is not none and (now() - asked).total_seconds() < 60 }}"
+        fresh: >-
+          {% set asked = as_datetime(states('input_text.reminder_confirm'), none) %}
+          {{ asked is not none and (now() - asked).total_seconds() < 60 }}
     - if: "{{ not fresh }}"
       then:
         - set_conversation_response: "To cancel all your reminders, first say: cancel all my reminders."
@@ -200,8 +201,15 @@
         list_name: Reminders
         status: open
       response_variable: open_tasks
+    # "move the reminder to call the dentist to Friday" can match the first
+    # sentence with name "the" and when "call the dentist to Friday": then
+    # the name is what comes before the last " to " of when.
     - variables:
-        name: "{{ trigger.slots.name | default('') | trim }}"
+        raw_name: "{{ trigger.slots.name | default('') | trim }}"
+        raw_when: "{{ trigger.slots.when | default('') | trim }}"
+        split: "{{ raw_name | lower in ['', 'the', 'my'] and ' to ' in raw_when }}"
+        name: "{{ raw_when.rsplit(' to ', 1)[0] if split else raw_name }}"
+        when: "{{ raw_when.rsplit(' to ', 1)[1] if split else raw_when }}"
         f: >-
           {% from 'reminders.jinja' import reminder_find %}{{ reminder_find(name, open_tasks.tasks) }}
         listed: >-
@@ -219,7 +227,7 @@
         - variables:
             t: "{{ f.matches[0] }}"
             r: >-
-              {% from 'reminders.jinja' import reminder_reparse %}{{ reminder_reparse(trigger.slots.when | default(''), t.due_date, t.due_time) }}
+              {% from 'reminders.jinja' import reminder_reparse %}{{ reminder_reparse(when, t.due_date, t.due_time) }}
         - if: "{{ r.error != '' }}"
           then:
             - set_conversation_response: "{{ r.error }}"
