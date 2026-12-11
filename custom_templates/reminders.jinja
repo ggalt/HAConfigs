@@ -60,6 +60,8 @@
         {%- set ns.h, ns.mi, ns.ap = (0 if m[0][1] == 'midnight' else 12), 0, 'x' -%}
       {%- else -%}
         {%- set m = ns.t | regex_findall('(?:^|\s)(at\s+(\d{1,2})(?:[:.](\d{2}))?(?:\s*(am|pm))?(?:\s+o\'?clock)?)$') -%}
+        {#- speech-to-text writes "3:55" as "355" or "3 55", and "11:30" as "1130" -#}
+        {%- if not m -%}{%- set m = ns.t | regex_findall('(?:^|\s)(at\s+(\d{1,2})\s?([0-5]\d)(?:\s*(am|pm))?)$') -%}{%- endif -%}
         {%- if m -%}
           {%- set ns.h, ns.mi, ns.ap = m[0][1] | int, m[0][2] | int(0), m[0][3] -%}
         {%- else -%}

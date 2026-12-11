@@ -18,7 +18,7 @@ script:
   reminder_deliver:
     alias: "Reminder: deliver"
     description: >-
-      Say a reminder (chime, then twice) on the satellite that set it. If that
+      Say a reminder (a chime, then twice, 8 seconds apart) on the satellite that set it. If that
       one is unavailable, on another satellite. When nobody is home, or no
       satellite is available, push it to the phone instead.
     mode: queued
@@ -46,11 +46,18 @@ script:
           target: >-
             {{ satellite if satellite | default('') in usable else (usable | first | default('')) }}
           away: "{{ states('zone.home') | int(0) == 0 }}"
+          # Seconds between the two times the reminder is said.
+          gap: 8
+          said: "{{ lead }}: {{ message }}."
           # Satellites whose announce doesn't play (it returns at once, silent):
-          # speak with tts.speak on their media player instead, as the panel's
-          # own timer alarm does (waveshare-esp32-p4-7b timers.yaml). No chime.
+          # play HA's chime and speak with tts.speak on their media player
+          # instead, as the panel's own timer alarm does (waveshare-esp32-p4-7b
+          # timers.yaml).
           tts_players:
             assist_satellite.waveshare_esp32_p4_wifi6_touch_lcd_7b_assist_satellite: media_player.waveshare_esp32_p4_wifi6_touch_lcd_7b_media_player
+          where: >-
+            {{ state_attr(target, 'friendly_name') or target }}{{
+            '' if target == satellite else ' (the satellite that set it was unavailable)' }}
       - choose:
           - conditions: "{{ away or target == '' }}"
             sequence:
@@ -65,35 +72,62 @@ script:
                     "{{ message }}" sent to the phone ({{ 'nobody home' if away else 'no satellite available' }})
           - conditions: "{{ target in tts_players }}"
             sequence:
-              - action: tts.speak
+              - variables:
+                  player: "{{ tts_players[target] }}"
+              # HA's own announcement chime (the file assist_satellite.announce plays)
+              - action: media_player.play_media
                 target:
-                  entity_id: tts.piper
+                  entity_id: "{{ player }}"
                 data:
-                  media_player_entity_id: "{{ tts_players[target] }}"
-                  # the "Local + LLM" pipeline's voice, so it sounds like the replies
-                  language: en_GB
-                  options:
-                    voice: en_GB-alba-medium
-                  message: "{{ lead }}: {{ message }}. {{ lead }}: {{ message }}."
+                  media_content_id: /api/assist_satellite/static/preannounce.mp3
+                  media_content_type: music
+                  announce: true
+              - wait_template: "{{ is_state(player, 'playing') }}"
+                timeout: 5
+              - wait_template: "{{ not is_state(player, 'playing') }}"
+                timeout: 15
+              - repeat:
+                  count: 2
+                  sequence:
+                    - if: "{{ not repeat.first }}"
+                      then:
+                        - delay: "{{ gap }}"
+                    - action: tts.speak
+                      target:
+                        entity_id: tts.piper
+                      data:
+                        media_player_entity_id: "{{ player }}"
+                        # the "Local + LLM" pipeline's voice, so it sounds like the replies
+                        language: en_GB
+                        options:
+                          voice: en_GB-alba-medium
+                        message: "{{ said }}"
+                    - wait_template: "{{ is_state(player, 'playing') }}"
+                      timeout: 5
+                    - wait_template: "{{ not is_state(player, 'playing') }}"
+                      timeout: 30
               - action: logbook.log
                 data:
                   name: Reminders
-                  message: >-
-                    "{{ message }}" spoken on {{ state_attr(target, 'friendly_name') or target }}{{
-                    '' if target == satellite else ' (the satellite that set it was unavailable)' }}
+                  message: '"{{ message }}" spoken on {{ where }}'
         default:
-          - action: assist_satellite.announce
-            target:
-              entity_id: "{{ target }}"
-            data:
-              message: "{{ lead }}: {{ message }}. {{ lead }}: {{ message }}."
-              preannounce: true
+          # announce waits until the satellite has finished speaking
+          - repeat:
+              count: 2
+              sequence:
+                - if: "{{ not repeat.first }}"
+                  then:
+                    - delay: "{{ gap }}"
+                - action: assist_satellite.announce
+                  target:
+                    entity_id: "{{ target }}"
+                  data:
+                    message: "{{ said }}"
+                    preannounce: "{{ repeat.first }}"
           - action: logbook.log
             data:
               name: Reminders
-              message: >-
-                "{{ message }}" announced on {{ state_attr(target, 'friendly_name') or target }}{{
-                '' if target == satellite else ' (the satellite that set it was unavailable)' }}
+              message: '"{{ message }}" announced on {{ where }}'
 
 automation:
   - id: reminder_announce
