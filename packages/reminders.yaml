@@ -136,7 +136,7 @@ automation:
   - id: reminder_announce
     alias: "Reminder: announce"
     description: A reminder from the Home Tasks list "Reminders" is due; say it, then complete it.
-    mode: queued
+    mode: parallel
     max: 20
     triggers:
       - trigger: event
