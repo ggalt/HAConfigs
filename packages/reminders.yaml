@@ -158,6 +158,17 @@ script:
             sequence:
               - variables:
                   player: "{{ tts_players[target] }}"
+                  # The panel's music plays on a separate player (LMS), which
+                  # nothing lowers: pause it while the reminder is said.
+                  music: >-
+                    {% from 'music.jinja' import music_target %}{{ music_target(device_id(target)) }}
+                  music_player: "{{ music.player | default('') if music is mapping else '' }}"
+                  resume: "{{ music_player != '' and is_state(music_player, 'playing') }}"
+              - if: "{{ resume }}"
+                then:
+                  - action: media_player.media_pause
+                    target:
+                      entity_id: "{{ music_player }}"
               # HA's own announcement chime (the file assist_satellite.announce plays)
               - action: media_player.play_media
                 target:
@@ -190,10 +201,15 @@ script:
                       timeout: 5
                     - wait_template: "{{ not is_state(player, 'playing') }}"
                       timeout: 30
+              - if: "{{ resume }}"
+                then:
+                  - action: media_player.media_play
+                    target:
+                      entity_id: "{{ music_player }}"
               - action: logbook.log
                 data:
                   name: Reminders
-                  message: '"{{ message }}" spoken on {{ where }}'
+                  message: '"{{ message }}" spoken on {{ where }}{{ " (music paused)" if resume else "" }}'
         default:
           # announce waits until the satellite has finished speaking
           - repeat:
