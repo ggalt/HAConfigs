@@ -235,20 +235,21 @@
   {%- set s = s | regex_replace("[^a-z0-9:'. -]", ' ') | regex_replace('\.(?!\d)', ' ') -%}
   {%- set s = s | regex_replace('\s+', ' ') | trim -%}
   {%- set s = s | regex_replace('^(?:too|2) ', 'to ') -%}
-  {%- set ns = namespace(err='', task='', lead='') -%}
+  {%- set ns = namespace(err='', task='', lead='', about=false) -%}
   {%- if s | regex_match('^(to|about|that) ') -%}
+    {%- set ns.about = s.startswith('about ') -%}
     {%- set body = s | regex_replace('^(to|about|that) ', '') -%}
   {%- else -%}
     {#- "at 5 pm to call mom", "for tomorrow at 9 to ...", "in 20 minutes about ..." -#}
-    {%- set m = s | regex_replace('^for ', '') | regex_findall('^(.+?) (?:to|about|that) (.+)$') -%}
-    {%- if m -%}{%- set ns.lead = m[0][0] -%}{%- set body = m[0][1] -%}{%- else -%}{%- set body = '' -%}{%- endif -%}
+    {%- set m = s | regex_replace('^for ', '') | regex_findall('^(.+?) (to|about|that) (.+)$') -%}
+    {%- if m -%}{%- set ns.lead, ns.about, body = m[0][0], m[0][1] == 'about', m[0][2] -%}{%- else -%}{%- set body = '' -%}{%- endif -%}
   {%- endif -%}
   {#- "when I get home" (Phase 5): no time; said on the next arrival home -#}
   {%- set home_re = '((?:when|once|as\s+soon\s+as|after)\s+(?:i\s+(?:get|arrive|come|am)|i\'m|we\s+(?:get|arrive|come|are)|we\'re)(?:\s+back)?\s+(?:at\s+)?home|(?:when|once|as\s+soon\s+as)\s+(?:i|we)\s+(?:get|come)\s+back)' -%}
   {%- set hm = body | regex_findall('^(.*?)\s*' ~ home_re ~ '$') -%}
   {%- set home_lead = ns.lead | regex_match('^' ~ home_re ~ '$') -%}
   {%- if (hm and hm[0][0] | trim) or (home_lead and body) -%}
-    {%- set task = _turn((hm[0][0] if hm else body) | trim) -%}
+    {%- set task = ('about ' if ns.about else '') ~ _turn((hm[0][0] if hm else body) | trim) -%}
     {{- {'error': '', 'task': task, 'date': '', 'time': '', 'say': 'when you get home', 'rec': {}, 'repeat': '', 'arrival': 1} | tojson -}}
   {%- else -%}
   {%- set c = _clauses(body) | from_json -%}
@@ -263,7 +264,8 @@
         'rdom': l.rdom or c.rdom, 'rnth': l.rnth or c.rnth, 'rann': l.rann or c.rann,
         'rpod': l.rpod or c.rpod, 'end': l.end or c.end} -%}
   {%- endif -%}
-  {%- set ns.task = _turn(c.rest) -%}
+  {#- "about the dentist" keeps its "about": "remind you about the dentist" -#}
+  {%- set ns.task = (('about ' if ns.about and c.rest else '') ~ _turn(c.rest)) | trim -%}
   {%- if ns.task == '' and not ns.err -%}{%- set ns.err = "Sorry, I didn't catch what to remind you about." -%}{%- endif -%}
   {%- set ns.due = none -%}
   {%- set ns.say = '' -%}
@@ -530,7 +532,8 @@
   {%- if not sel -%}
     {{- "You don't have any reminders" ~ when ~ "." -}}
   {%- elif period == 'next' -%}
-    {{- 'Your next reminder is to ' ~ reminder_describe(sel[0], now_iso, true) ~ '.' -}}
+    {%- set d = reminder_describe(sel[0], now_iso, true) -%}
+    {{- 'Your next reminder is ' ~ ('' if d.startswith('about ') else 'to ') ~ d ~ '.' -}}
   {%- else -%}
     {%- set ns = namespace(l=[]) -%}
     {%- for t in sel[:5] -%}{%- set ns.l = ns.l + [reminder_describe(t, now_iso)] -%}{%- endfor -%}

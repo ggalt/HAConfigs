@@ -248,7 +248,8 @@ automation:
           value: "{{ now().isoformat() }}"
       - action: script.reminder_deliver
         data:
-          message: "{{ message }}"
+          # "About the dentist" is said as "Reminder: the dentist."
+          message: "{{ message | regex_replace('^about ', '') }}"
           satellite: "{{ satellite }}"
       # A one-off reminder is done; a recurring one (Phase 3) moves on to its
       # next occurrence when completed.
@@ -285,7 +286,7 @@ automation:
           due: >-
             {% set ns = namespace(l=[]) %}
             {% for t in open_tasks.tasks | default([]) if 'on_arrival: yes' in (t.notes | default('', true)) %}
-              {% set ns.l = ns.l + [{'id': t.id, 'say': t.title[:1] | lower ~ t.title[1:]}] %}
+              {% set ns.l = ns.l + [{'id': t.id, 'say': (t.title[:1] | lower ~ t.title[1:]) | regex_replace('^about ', '')}] %}
             {% endfor %}
             {{ ns.l }}
           message: >-
@@ -358,7 +359,7 @@ automation:
           sequence:
             - action: script.reminder_deliver
               data:
-                message: "{{ repeat.item.title[:1] | lower ~ repeat.item.title[1:] }}"
+                message: "{{ (repeat.item.title[:1] | lower ~ repeat.item.title[1:]) | regex_replace('^about ', '') }}"
                 satellite: >-
                   {{ (repeat.item.notes | default('', true))
                      | regex_findall('satellite: (assist_satellite\.\S+)') | first | default('') }}

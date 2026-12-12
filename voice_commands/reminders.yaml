@@ -60,7 +60,7 @@
                                         ~ ('\non_arrival: yes' if r.arrival | default(0) else '')} %}
                 {{ base if r.arrival | default(0) else
                    dict(base, due_date=r.date, due_time=r.time, reminders='0', **r.rec) }}
-            - set_conversation_response: "Okay, I'll remind you to {{ r.task }} {{ r.say }}."
+            - set_conversation_response: "Okay, I'll remind you {{ '' if r.task.startswith('about ') else 'to ' }}{{ r.task }} {{ r.say }}."
 
 # ##################################################
 # Phase 4: "snooze [it] [for 20 minutes]" (and "remind me again ..." in
@@ -178,7 +178,7 @@
                 entity_id: todo.reminders
               data:
                 item: "{{ t.id }}"
-            - set_conversation_response: "Okay, I cancelled your reminder to {{ t.say }}."
+            - set_conversation_response: "Okay, I cancelled your reminder {{ '' if t.say.startswith('about ') else 'to ' }}{{ t.say }}."
         # all of them: ask for a spoken yes first
         - conditions: "{{ f.all == 1 }}"
           sequence:
@@ -292,7 +292,7 @@
         - if: "{{ 'on_arrival: yes' in t.notes }}"
           then:
             - set_conversation_response: >-
-                Your reminder to {{ t.title[:1] | lower ~ t.title[1:] }} is for when you get home.
+                Your reminder {{ '' if t.title | lower is match('about ') else 'to ' }}{{ t.title[:1] | lower ~ t.title[1:] }} is for when you get home.
                 To give it a time, cancel it and set a new one.
             - stop: arrival reminder
         - if: "{{ r.error != '' }}"
@@ -316,7 +316,7 @@
                     recurrence_time: "{{ r.time }}"
                     notes: "{{ notes }}"
                 - set_conversation_response: >-
-                    Okay, your reminder to {{ t.title[:1] | lower ~ t.title[1:] }} is now
+                    Okay, your reminder {{ '' if t.title | lower is match('about ') else 'to ' }}{{ t.title[:1] | lower ~ t.title[1:] }} is now
                     {{ notes | regex_findall('repeat: ([^\n]+)') | first | default(r.say) }}.
               else:
                 - action: home_tasks.update_task
@@ -326,4 +326,4 @@
                     due_date: "{{ r.date }}"
                     due_time: "{{ r.time }}"
                 - set_conversation_response: >-
-                    Okay, your reminder to {{ t.title[:1] | lower ~ t.title[1:] }} is now {{ r.say }}.
+                    Okay, your reminder {{ '' if t.title | lower is match('about ') else 'to ' }}{{ t.title[:1] | lower ~ t.title[1:] }} is now {{ r.say }}.
