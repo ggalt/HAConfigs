@@ -77,15 +77,16 @@
 
 {#- pick_artist(candidates, wanted) -> {id, name}; id '' when none matches.
     Whole-word matches only (so "Stand by Me" doesn't pick "Meat Loaf");
-    exact > starts with > contains, ties to the shortest name. -#}
-{%- macro pick_artist(candidates, wanted) -%}
+    exact (0) > starts with (1) > contains (2), ties to the shortest name;
+    accept <= max_score. -#}
+{%- macro pick_artist(candidates, wanted, max_score=2) -%}
   {%- set c = _words(wanted) -%}
   {%- set ns = namespace(score=99, len=99999, id='', name='') -%}
   {%- for a in candidates | default([], true) -%}
     {%- set n = a.artist if a.artist is defined else a.name -%}
     {%- set t = _words(n) -%}
     {%- set s = 0 if t == c else (1 if t.startswith(c) else (2 if c in t else 9)) -%}
-    {%- if s < 9 and (s < ns.score or (s == ns.score and t | length < ns.len)) -%}
+    {%- if s <= max_score | int and (s < ns.score or (s == ns.score and t | length < ns.len)) -%}
       {%- set ns.score = s -%}{%- set ns.len = t | length -%}
       {%- set ns.id = (a.id if a.id is defined else a.uri) | string -%}{%- set ns.name = n -%}
     {%- endif -%}
@@ -156,4 +157,42 @@
                             'artist': _matching_name(t, artist), 'tagged': ''}] -%}
   {%- endfor -%}
   {{- ns.l | sort(attribute='album') | tojson -}}
+{%- endmacro -%}
+
+{#- ------------------------------------------------------------------
+    spoken_name(x): a name as STT wrote it, cleaned for searching. Trailing
+    punctuation goes, and spelled-out call letters are joined: Whisper
+    writes "play WAMU" as "W-A-M-U." (also "W.A.M.U"), which no search finds.
+    ------------------------------------------------------------------ -#}
+{%- macro spoken_name(x) -%}
+  {{- x | string | trim | regex_replace('[.!?,]+$', '')
+        | regex_replace('(?<![A-Za-z])([A-Za-z])[-.](?=[A-Za-z](?![A-Za-z]))', '\\1') | trim -}}
+{%- endmacro -%}
+
+{#- ------------------------------------------------------------------
+    pick_any(groups, wanted, artist='') -> {type, id, name, artist}
+    For "play X" when we don't know what X is. groups is a list of
+    {'type': ..., 'items': [search results]} in order of preference. The
+    best match over all groups wins: every group is tried for an exact
+    name first, then "starts with", then "contains"; within one level the
+    earlier group wins. type 'artist' is ranked with pick_artist, the rest
+    with pick_album (artist: keep only items by that artist). id '' when
+    nothing matches.
+    ------------------------------------------------------------------ -#}
+{%- macro pick_any(groups, wanted, artist='') -%}
+  {%- set ns = namespace(r={'type': '', 'id': '', 'name': '', 'artist': ''}) -%}
+  {%- for s in [0, 1, 2] -%}
+    {%- for g in groups -%}
+      {%- if ns.r.id == '' and g['items'] | default([], true) | count > 0 -%}
+        {%- if g.type == 'artist' -%}
+          {%- set p = pick_artist(g['items'], wanted, s) | from_json -%}
+          {%- if p.id != '' -%}{%- set ns.r = {'type': 'artist', 'id': p.id, 'name': p.name, 'artist': ''} -%}{%- endif -%}
+        {%- else -%}
+          {%- set p = pick_album(g['items'], wanted, s, artist) | from_json -%}
+          {%- if p.id != '' -%}{%- set ns.r = {'type': g.type, 'id': p.id, 'name': p.album, 'artist': p.artist} -%}{%- endif -%}
+        {%- endif -%}
+      {%- endif -%}
+    {%- endfor -%}
+  {%- endfor -%}
+  {{- ns.r | tojson -}}
 {%- endmacro -%}

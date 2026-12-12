@@ -389,10 +389,10 @@
     - platform: conversation
       command:
         - "play number {number}"
-        - "play [the] {number}th [one]"
-        - "play [the] {number}st [one]"
-        - "play [the] {number}nd [one]"
-        - "play [the] {number}rd [one]"
+        # Ordinals are spelled out: a wildcard "{number}th" also matches
+        # "play north" ("nor" + "th") and would fire alongside "play {query}".
+        - "play [the] (first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth|twenty first|twenty second|twenty third|twenty fourth|twenty fifth|twenty sixth|twenty seventh|twenty eighth|twenty ninth|thirtieth) [one]"
+        - "play [the] (1st|2nd|3rd|4th|5th|6th|7th|8th|9th|10th|11th|12th|13th|14th|15th|16th|17th|18th|19th|20th|21st|22nd|23rd|24th|25th|26th|27th|28th|29th|30th) [one]"
   variables:
     music: "{% from 'music.jinja' import music_target %}{{ music_target(trigger.device_id) }}"
     player_entity: "{{ music.player }}"
@@ -410,7 +410,10 @@
         'sixteenth': 16, 'seventeenth': 17, 'eighteenth': 18, 'nineteenth': 19, 'twentieth': 20,
         'twenty first': 21, 'twenty second': 22, 'twenty third': 23, 'twenty fourth': 24, 'twenty fifth': 25,
         'twenty sixth': 26, 'twenty seventh': 27, 'twenty eighth': 28, 'twenty ninth': 29, 'thirtieth': 30} %}
-      {% set raw = trigger.slots.number | string | lower | trim %}
+      {% set raw = (trigger.slots.number if trigger.slots.number is defined
+                    else trigger.sentence | lower | regex_replace('[^a-z0-9 ]', '')
+                         | regex_replace('^ *play (the )?', '') | regex_replace(' one *$', ''))
+                   | string | lower | trim | regex_replace('^([0-9]+)(st|nd|rd|th)$', '\\1') %}
       {% if raw | int(0) > 0 %}
         {{ raw | int }}
       {% elif raw in words %}

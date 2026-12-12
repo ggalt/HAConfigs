@@ -19,6 +19,7 @@
   variables:
     music: "{% from 'music.jinja' import music_target %}{{ music_target(trigger.device_id) }}"
     player_entity: "{{ music.player }}"
+    station: "{% from 'music.jinja' import spoken_name %}{{ spoken_name(trigger.slots.station) }}"
   action:
     - &need_player
       if: "{{ music.error != '' }}"
@@ -38,14 +39,14 @@
         - service: music_assistant.search
           data:
             config_entry_id: "{{ music.config_entry }}"
-            name: "{{ trigger.slots.station | trim }}"
+            name: "{{ station }}"
             media_type: [radio]
             limit: 10
           response_variable: resp
         - variables:
             best: >-
               {% from 'music.jinja' import pick_album %}
-              {{ pick_album(resp.radio | default([]), trigger.slots.station | trim, 3) }}
+              {{ pick_album(resp.radio | default([]), station, 3) }}
         - if: "{{ best.id != '' }}"
           then:
             - service: music_assistant.play_media
@@ -57,7 +58,7 @@
                 enqueue: replace
             - set_conversation_response: "Playing {{ best.album }}"
           else:
-            - set_conversation_response: "Sorry, I couldn't find a radio station called {{ trigger.slots.station }}."
+            - set_conversation_response: "Sorry, I couldn't find a radio station called {{ station }}."
         - stop: "Done (Music Assistant)"
     - service: squeezebox.call_query
       target:
@@ -68,7 +69,7 @@
           - items
           - "0"
           - "1"
-          - "search:{{ trigger.slots.station | trim }}"
+          - "search:{{ station }}"
           - "tags:u"
     - if:
         - condition: template
@@ -88,7 +89,7 @@
               - "item_id:{{ station_id }}"
         - set_conversation_response: "Playing {{ station_name }}"
       else:
-        - set_conversation_response: "Sorry, I couldn't find {{ trigger.slots.station }} in your favourites. Please add it to LMS first."
+        - set_conversation_response: "Sorry, I couldn't find {{ station }} in your favourites. Please add it to LMS first."
 
 # ##################################################
 # Voice: Play Pandora

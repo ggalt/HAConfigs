@@ -1,0 +1,256 @@
+# "Play X" when X isn't one of the specific play sentences, so that any
+# "play ..." stays a music command instead of going to the LLM.
+#
+# HA runs EVERY sentence trigger that matches, in parallel, and a sentence
+# trigger always beats the built-in intents. "play {query}" also matches
+# "play X radio", "play X from Pandora", "play the album X", "play number 3"
+# and "play please", so this automation stops without a reply (`defer`)
+# when the sentence is one of those; the specific automation answers.
+# Keep `defer` in step with the other "play" sentences; scripts/check-triggers.py
+# shows which automations a sentence fires.
+#
+# Search order (pick_any in music.jinja): every source is tried for an
+# exact name, then "starts with", then "contains"; at the same level radio
+# beats Pandora beats artist beats album beats song. So "play WAMU" finds
+# the TuneIn / favourites station, "play Steely Dan" the artist, "play Aja"
+# the album. "X by Y" looks for the album or song X by Y first.
+
+# ##################################################
+# Voice: Play anything
+# ##################################################
+- id: "voice_play_anything"
+  alias: "Voice: Play anything"
+  trigger:
+    - platform: conversation
+      command:
+        - "play {query}"
+        - "listen to {query}"
+  variables:
+    music: "{% from 'music.jinja' import music_target %}{{ music_target(trigger.device_id) }}"
+    player_entity: "{{ music.player }}"
+    said: "{{ trigger.slots.query | lower | regex_replace('[^a-z0-9 ]', ' ') | regex_replace(' +', ' ') | trim }}"
+    defer: >-
+      {% set ords = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth',
+                     'eleventh', 'twelfth', 'thirteenth', 'fourteenth', 'fifteenth', 'sixteenth', 'seventeenth',
+                     'eighteenth', 'nineteenth', 'twentieth', 'thirtieth'] %}
+      {% set o = said | regex_replace('^the ', '') | regex_replace(' one$', '') | regex_replace('^twenty ', '') %}
+      {{ (trigger.sentence | lower | trim).startswith('play')
+         and (said == 'please' or o in ords
+              or said is search('^((the )?album .+|number .+|pandora .+|.+ radio|.+ from pandora'
+                                ~ '|(the )?(next|previous|last) (song|track|one)( again)?|[0-9]+(st|nd|rd|th)( one)?'
+                                ~ '|the [0-9]+(st|nd|rd|th)( one)?)$')) }}
+    # "W-A-M-U." -> "WAMU"; "me some X" / "X please" -> "X"
+    query: >-
+      {% from 'music.jinja' import spoken_name %}
+      {{ spoken_name(trigger.slots.query) | regex_replace('(?i)^(me )?(some )?', '')
+         | regex_replace('(?i),? please$', '') | trim }}
+    # "music by X", "songs by X", "something by X" -> the artist X
+    artist_only: >-
+      {{ query | regex_replace('(?i)^(music|songs|something|anything|stuff) by ', '')
+         if query is search('(?i)^(music|songs|something|anything|stuff) by .') else '' }}
+    title_part: >-
+      {% set i = (query | lower).rfind(' by ') %}
+      {{ query[:i] if i > 0 and not artist_only else '' }}
+    artist_part: >-
+      {% set i = (query | lower).rfind(' by ') %}
+      {{ query[i + 4:] if i > 0 and not artist_only else '' }}
+  action:
+    - if: "{{ defer }}"
+      then:
+        - stop: "Another play sentence handles this"
+    - if: "{{ music.error != '' }}"
+      then:
+        - set_conversation_response: "{{ music.error }}"
+        - stop: "No music player"
+    - if: "{{ music.display != '' }}"
+      then:
+        - service: select.select_option
+          target:
+            entity_id: "{{ music.display }}"
+          data:
+            option: "Music"
+
+    # "play music" / "play something": just resume
+    - if: "{{ query | lower in ['music', 'something', 'anything', 'the music', 'my music', 'some music'] }}"
+      then:
+        - service: media_player.media_play
+          target:
+            entity_id: "{{ player_entity }}"
+        - set_conversation_response: "Resuming"
+        - stop: "Resume"
+
+    - variables:
+        best: "{{ {'type': '', 'id': ''} }}"
+
+    # 1. "X by Y": album or song X by artist Y
+    - if: "{{ artist_part != '' }}"
+      then:
+        - if: "{{ music.backend == 'lms' }}"
+          then:
+            - service: squeezebox.call_query
+              target:
+                entity_id: "{{ player_entity }}"
+              data:
+                command: artists
+                parameters: ["0", "50", "search:{{ artist_part }}"]
+            - variables:
+                artist_hit: >-
+                  {% from 'music.jinja' import pick_artist %}
+                  {{ pick_artist(state_attr(player_entity, 'query_result')['artists_loop'] | default([]), artist_part) }}
+            - if: "{{ artist_hit.id != '' }}"
+              then:
+                - service: squeezebox.call_query
+                  target:
+                    entity_id: "{{ player_entity }}"
+                  data:
+                    command: albums
+                    parameters: ["0", "50", "search:{{ title_part }}", "tags:la", "artist_id:{{ artist_hit.id }}"]
+                - variables:
+                    albums: "{{ state_attr(player_entity, 'query_result')['albums_loop'] | default([]) }}"
+                - service: squeezebox.call_query
+                  target:
+                    entity_id: "{{ player_entity }}"
+                  data:
+                    command: titles
+                    parameters: ["0", "50", "search:{{ title_part }}", "tags:a", "artist_id:{{ artist_hit.id }}"]
+                - variables:
+                    best: >-
+                      {% from 'music.jinja' import pick_any %}
+                      {% set ns = namespace(t=[]) %}
+                      {% for t in state_attr(player_entity, 'query_result')['titles_loop'] | default([]) %}
+                        {% set ns.t = ns.t + [{'id': t.id, 'name': t.title, 'artist': t.artist | default('')}] %}
+                      {% endfor %}
+                      {{ pick_any([{'type': 'album', 'items': albums}, {'type': 'track', 'items': ns.t}], title_part) }}
+          else:
+            # MA credits untagged albums to "Various Artists": search the
+            # artist's albums and tracks and keep those by Y (albums_by).
+            - service: music_assistant.search
+              data:
+                config_entry_id: "{{ music.config_entry }}"
+                name: "{{ artist_part }}"
+                media_type: [album, track]
+                limit: 500
+                library_only: true
+              response_variable: resp
+            - variables:
+                best: >-
+                  {% from 'music.jinja' import pick_any, albums_by %}
+                  {{ pick_any([{'type': 'album', 'items': albums_by(resp, artist_part) | from_json},
+                               {'type': 'track', 'items': resp.tracks | default([])}], title_part, artist_part) }}
+
+    # 2. Anything called X (or "music by X": the artist X)
+    - if: "{{ best.id == '' }}"
+      then:
+        - variables:
+            wanted: "{{ artist_only or query }}"
+        - if: "{{ music.backend == 'lms' }}"
+          then:
+            - variables:
+                radio: []
+                pandora: []
+                albums: []
+                tracks: []
+            - if: "{{ not artist_only }}"
+              then:
+                - service: squeezebox.call_query
+                  target:
+                    entity_id: "{{ player_entity }}"
+                  data:
+                    command: favorites
+                    parameters: ["items", "0", "50", "search:{{ wanted }}", "tags:u"]
+                - variables:
+                    radio: "{{ state_attr(player_entity, 'query_result')['loop_loop'] | default([]) }}"
+                - service: squeezebox.call_query
+                  target:
+                    entity_id: "{{ player_entity }}"
+                  data:
+                    command: pyrrha
+                    parameters: ["items", "0", "250"]
+                - variables:
+                    pandora: "{{ state_attr(player_entity, 'query_result')['loop_loop'] | default([]) }}"
+                - service: squeezebox.call_query
+                  target:
+                    entity_id: "{{ player_entity }}"
+                  data:
+                    command: albums
+                    parameters: ["0", "50", "search:{{ wanted }}", "tags:la"]
+                - variables:
+                    albums: "{{ state_attr(player_entity, 'query_result')['albums_loop'] | default([]) }}"
+                - service: squeezebox.call_query
+                  target:
+                    entity_id: "{{ player_entity }}"
+                  data:
+                    command: titles
+                    parameters: ["0", "50", "search:{{ wanted }}", "tags:a"]
+                - variables:
+                    tracks: >-
+                      {% set ns = namespace(t=[]) %}
+                      {% for t in state_attr(player_entity, 'query_result')['titles_loop'] | default([]) %}
+                        {% set ns.t = ns.t + [{'id': t.id, 'name': t.title, 'artist': t.artist | default('')}] %}
+                      {% endfor %}
+                      {{ ns.t }}
+            - service: squeezebox.call_query
+              target:
+                entity_id: "{{ player_entity }}"
+              data:
+                command: artists
+                parameters: ["0", "50", "search:{{ wanted }}"]
+            - variables:
+                best: >-
+                  {% from 'music.jinja' import pick_any %}
+                  {{ pick_any([{'type': 'radio', 'items': radio}, {'type': 'pandora', 'items': pandora},
+                               {'type': 'artist', 'items': state_attr(player_entity, 'query_result')['artists_loop'] | default([])},
+                               {'type': 'album', 'items': albums}, {'type': 'track', 'items': tracks}], wanted) }}
+          else:
+            # Not library_only: radio comes from TuneIn as well as the
+            # library (Pandora stations, TuneIn favourites).
+            - service: music_assistant.search
+              data:
+                config_entry_id: "{{ music.config_entry }}"
+                name: "{{ wanted }}"
+                media_type: "{{ ['artist'] if artist_only else ['radio', 'artist', 'album', 'track'] }}"
+                limit: 25
+              response_variable: resp
+            - variables:
+                best: >-
+                  {% from 'music.jinja' import pick_any %}
+                  {{ pick_any([{'type': 'radio', 'items': resp.radio | default([])},
+                               {'type': 'artist', 'items': resp.artists | default([])},
+                               {'type': 'album', 'items': resp.albums | default([])},
+                               {'type': 'track', 'items': resp.tracks | default([])}], wanted) }}
+
+    - if: "{{ best.id == '' }}"
+      then:
+        - set_conversation_response: "Sorry, I couldn't find any music called {{ query }}."
+        - stop: "Nothing found"
+
+    - if: "{{ music.backend == 'lms' }}"
+      then:
+        - service: squeezebox.call_method
+          target:
+            entity_id: "{{ player_entity }}"
+          data:
+            command: >-
+              {{ {'radio': 'favorites', 'pandora': 'pyrrha'}.get(best.type,
+                 'playlist' if best.type == 'album' else 'playlistcontrol') }}
+            parameters: >-
+              {% if best.type in ['radio', 'pandora'] %}{{ ['playlist', 'play', 'item_id:' ~ best.id] }}
+              {% elif best.type == 'album' %}{{ ['loadtracks', 'album.id=' ~ best.id] }}
+              {% elif best.type == 'artist' %}{{ ['cmd:load', 'artist_id:' ~ best.id] }}
+              {% else %}{{ ['cmd:load', 'track_id:' ~ best.id] }}{% endif %}
+      else:
+        - service: music_assistant.play_media
+          target:
+            entity_id: "{{ player_entity }}"
+          data:
+            media_id: "{{ best.id }}"
+            media_type: "{{ best.type }}"
+            enqueue: replace
+    # Station names can hold "|" ("88.5 | WAMU (Public Radio)"): TTS would say "bar".
+    - set_conversation_response: >-
+        {% set best = dict(best, name=best.name | replace(' | ', ', ') | replace('|', ' ')) %}
+        {% if best.type == 'artist' %}Playing music by {{ best.name }}.
+        {% elif best.type == 'pandora' %}Playing {{ best.name }} on Pandora.
+        {% elif best.type in ['album', 'track'] and best.artist
+                and best.artist | lower not in ['various artists', 'various'] %}Playing {{ best.name }} by {{ best.artist }}.
+        {% else %}Playing {{ best.name }}.{% endif %}

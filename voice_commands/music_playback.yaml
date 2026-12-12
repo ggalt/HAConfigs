@@ -13,8 +13,11 @@
   trigger:
     - platform: conversation
       command:
-        - "skip [the] [current] [track]"
-        - "next [track] [please]"
+        - "skip [the|this|that] [current] [song|track|one|tune] [please]"
+        - "skip (ahead|forward) [please]"
+        - "(skip|go) to the next [song|track|one] [please]"
+        - "next [song|track|one|tune] [please]"
+        - "play the next (song|track|one)"
   variables:
     music: "{% from 'music.jinja' import music_target %}{{ music_target(trigger.device_id) }}"
     player_entity: "{{ music.player }}"
@@ -38,6 +41,31 @@
     - set_conversation_response: "Skipping to next track"
 
 # ##################################################
+# Voice: Music previous
+# Goes back to the previous track
+# ##################################################
+- id: "voice_music_previous"
+  alias: "Voice: Music previous"
+  trigger:
+    - platform: conversation
+      command:
+        - "previous [song|track|one] [please]"
+        - "(skip|go) back [a|one] [song|track] [please]"
+        - "(skip|go) to the previous [song|track|one] [please]"
+        - "play the (previous|last) (song|track|one) [again]"
+        - "back [a|one] (song|track)"
+  variables:
+    music: "{% from 'music.jinja' import music_target %}{{ music_target(trigger.device_id) }}"
+    player_entity: "{{ music.player }}"
+  action:
+    - *need_player
+    - *show_music_page
+    - service: media_player.media_previous_track
+      target:
+        entity_id: "{{ player_entity }}"
+    - set_conversation_response: "Going back a track"
+
+# ##################################################
 # Voice: Music pause
 # Pauses music playback
 # ##################################################
@@ -46,8 +74,9 @@
   trigger:
     - platform: conversation
       command:
-        - "pause [the] [music]"
-        - "pause [please]"
+        # Object words are listed, not a wildcard: "pause the timer" must
+        # still reach the built-in timer intent.
+        - "pause [the|this|that] [(music|song|track|tune|radio|station|album|playlist|playback|player|stream|audio|pandora)] [please]"
   variables:
     music: "{% from 'music.jinja' import music_target %}{{ music_target(trigger.device_id) }}"
     player_entity: "{{ music.player }}"
@@ -68,8 +97,8 @@
   trigger:
     - platform: conversation
       command:
-        - "stop [the] [music]"
-        - "stop [please]"
+        - "stop [the|this|that] [(music|song|track|tune|radio|station|album|playlist|playback|player|stream|audio|pandora)] [please]"
+        - "stop playing [the|this|that] [(music|song|track|tune|radio|station|album|playlist|playback|player|stream|audio|pandora)] [please]"
   variables:
     music: "{% from 'music.jinja' import music_target %}{{ music_target(trigger.device_id) }}"
     player_entity: "{{ music.player }}"
@@ -91,8 +120,8 @@
     - platform: conversation
       command:
         - "play [please]"
-        - "resume [the] [music]"
-        - "continue [the] [music]"
+        - "(resume|continue|unpause) [the|this|that] [(music|song|track|tune|radio|station|album|playlist|playback|player|stream|audio|pandora)] [please]"
+        - "(resume|continue|start) playing [the|this|that] [(music|song|track|tune|radio|station|album|playlist|playback|player|stream|audio|pandora)] [please]"
   variables:
     music: "{% from 'music.jinja' import music_target %}{{ music_target(trigger.device_id) }}"
     player_entity: "{{ music.player }}"
@@ -105,92 +134,50 @@
     - set_conversation_response: "Resuming"
 
 # ##################################################
-# Voice: Volume up
-# Increases the player volume by 5 (percent)
+# Voice: Volume
+# One automation for every volume sentence, so "volume {rest}" can't fire
+# alongside a second one. Reads the whole sentence:
+#   up / louder / raise / increase (+), down / quieter / softer / lower /
+#   decrease (-): step 5, "a lot" 15, or "by N";
+#   a number without a direction: set to N percent; "max" / "full": 100.
 # ##################################################
-- id: "voice_volume_up"
-  alias: "Voice: Volume up"
+- id: "voice_volume"
+  alias: "Voice: Volume"
   trigger:
     - platform: conversation
       command:
-        - "volume up"
-        - "turn [the] volume up"
-        - "turn it up"
-        - "louder"
+        - "volume {rest}"
+        - "(set|change|put|turn|raise|lower|increase|decrease) [the] volume [{rest}]"
+        - "turn (it|this|that|the music|the radio|the sound|the song) (up|down) [{rest}]"
+        - "turn (up|down) [the] (volume|music|radio|sound|song|it)"
+        - "[a] [little] [bit] (louder|quieter|softer) [please]"
+        - "make it [a] [little] [bit] (louder|quieter|softer) [please]"
   variables:
     music: "{% from 'music.jinja' import music_target %}{{ music_target(trigger.device_id) }}"
     player_entity: "{{ music.player }}"
-    volume_step: 5
+    said: "{{ trigger.sentence | lower | regex_replace('[^a-z0-9 ]', ' ') | regex_replace(' +', ' ') | trim }}"
+    number: >-
+      {% set words = {'five': 5, 'ten': 10, 'fifteen': 15, 'twenty': 20, 'twenty five': 25, 'thirty': 30,
+                      'forty': 40, 'fifty': 50, 'sixty': 60, 'seventy': 70, 'eighty': 80, 'ninety': 90,
+                      'one hundred': 100, 'a hundred': 100, 'hundred': 100} %}
+      {% set d = said | regex_findall('[0-9]+') %}
+      {% set ns = namespace(n=-1) %}
+      {% if d %}{% set ns.n = d[0] | int %}
+      {% else %}{% for w, v in words | dictsort(by='key') %}{% if (' ' ~ said ~ ' ') is search(' ' ~ w ~ ' ') %}{% set ns.n = v %}{% endif %}{% endfor %}
+      {% endif %}
+      {{ 100 if said is search('\\b(max|maximum|full|all the way up)\\b') else ns.n }}
+    direction: >-
+      {% if said is search('\\b(max|maximum|full|all the way up)\\b') %}0
+      {% elif said is search('\\b(up|louder|raise|increase|higher)\\b') %}1
+      {% elif said is search('\\b(down|quieter|softer|lower|decrease)\\b') %}-1
+      {% else %}0{% endif %}
+    volume_step: >-
+      {{ direction | int * (number | int if number | int > 0 and said is search('\\bby\\b|\\b(up|down) [0-9]')
+                            else (15 if said is search('\\ba lot\\b') else 5)) }}
   action:
     - *need_player
     - *show_music_page
-    - &volume_step
-      if: "{{ music.backend == 'lms' }}"
-      then:
-        - service: squeezebox.call_method
-          target:
-            entity_id: "{{ player_entity }}"
-          data:
-            command: mixer
-            parameters:
-              - volume
-              - "{{ ('+' if volume_step > 0 else '') ~ volume_step }}"
-      else:
-        - service: media_player.volume_set
-          target:
-            entity_id: "{{ player_entity }}"
-          data:
-            volume_level: >-
-              {% set v = state_attr(player_entity, 'volume_level') | float(0) + volume_step / 100 %}
-              {{ ([0, v, 1] | sort)[1] | round(2) }}
-    - set_conversation_response: "Volume increased"
-
-# ##################################################
-# Voice: Volume down
-# Decreases the player volume by 5 (percent)
-# ##################################################
-- id: "voice_volume_down"
-  alias: "Voice: Volume down"
-  trigger:
-    - platform: conversation
-      command:
-        - "volume down"
-        - "turn [the] volume down"
-        - "turn it down"
-        - "quieter"
-  variables:
-    music: "{% from 'music.jinja' import music_target %}{{ music_target(trigger.device_id) }}"
-    player_entity: "{{ music.player }}"
-    volume_step: -5
-  action:
-    - *need_player
-    - *show_music_page
-    - *volume_step
-    - set_conversation_response: "Volume decreased"
-
-# ##################################################
-# Voice: Set volume
-# Sets the player volume to a specific level (0-100)
-# ##################################################
-- id: "voice_set_volume"
-  alias: "Voice: Set volume"
-  trigger:
-    - platform: conversation
-      command:
-        - "set [the] volume to {volume}"
-        - "set [the] volume [to] {volume} percent"
-        - "change [the] volume to {volume}"
-        - "change [the] volume to {volume} percent"
-  variables:
-    music: "{% from 'music.jinja' import music_target %}{{ music_target(trigger.device_id) }}"
-    player_entity: "{{ music.player }}"
-    volume_level: "{{ trigger.slots.volume | int(0) }}"
-  action:
-    - *need_player
-    - *show_music_page
-    - if:
-        - condition: template
-          value_template: "{{ volume_level >= 0 and volume_level <= 100 }}"
+    - if: "{{ direction | int != 0 }}"
       then:
         - if: "{{ music.backend == 'lms' }}"
           then:
@@ -201,16 +188,40 @@
                 command: mixer
                 parameters:
                   - volume
-                  - "{{ volume_level }}"
+                  - "{{ ('+' if volume_step | int > 0 else '') ~ volume_step }}"
           else:
             - service: media_player.volume_set
               target:
                 entity_id: "{{ player_entity }}"
               data:
-                volume_level: "{{ volume_level / 100 }}"
-        - set_conversation_response: "Volume set to {{ volume_level }} percent"
+                volume_level: >-
+                  {% set v = state_attr(player_entity, 'volume_level') | float(0) + volume_step | int / 100 %}
+                  {{ ([0, v, 1] | sort)[1] | round(2) }}
+        - set_conversation_response: "Volume {{ 'increased' if direction | int > 0 else 'decreased' }}"
+        - stop: "Stepped"
+    - if: "{{ number | int < 0 or number | int > 100 }}"
+      then:
+        - set_conversation_response: >-
+            {{ 'Sorry, volume must be between 0 and 100.' if number | int > 100
+               else "Sorry, I didn't catch the volume. Say volume up, volume down, or a number." }}
+        - stop: "No level"
+    - if: "{{ music.backend == 'lms' }}"
+      then:
+        - service: squeezebox.call_method
+          target:
+            entity_id: "{{ player_entity }}"
+          data:
+            command: mixer
+            parameters:
+              - volume
+              - "{{ number }}"
       else:
-        - set_conversation_response: "Sorry, volume must be between 0 and 100"
+        - service: media_player.volume_set
+          target:
+            entity_id: "{{ player_entity }}"
+          data:
+            volume_level: "{{ number | int / 100 }}"
+    - set_conversation_response: "Volume set to {{ number }} percent"
 
 # ##################################################
 # Voice: Mute toggle
