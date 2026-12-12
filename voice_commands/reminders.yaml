@@ -29,38 +29,53 @@
     satellite: >-
       {{ (device_entities(trigger.device_id) | select('match', 'assist_satellite\.') | first | default(''))
          if trigger.device_id else '' }}
+    # Satellites that can ask a follow-up question (assist_satellite.ask_question).
+    # Not the panel: it can't play announcements (packages/reminders.yaml).
+    can_ask: >-
+      {{ satellite != '' and satellite != 'assist_satellite.waveshare_esp32_p4_wifi6_touch_lcd_7b_assist_satellite' }}
+    request: "{{ trigger.slots.request | default('') }}"
   action:
-    - if: "{{ (trigger.slots.request | default('')) == '' }}"
-      then:
-        - set_conversation_response: "Tell me the whole reminder at once, like: remind me to call mom at 5 PM."
     # "remind me again [in 20 minutes]": snooze the last reminder (Phase 4)
-    - if: "{{ (trigger.slots.request | default('') | lower).split(' ')[0] == 'again' }}"
+    - if: "{{ (request | lower).split(' ')[0] == 'again' }}"
       then:
         - action: script.reminder_snooze
           data:
-            when: "{{ trigger.slots.request }}"
+            when: "{{ request }}"
             satellite: "{{ satellite }}"
           response_variable: snooze
         - set_conversation_response: "{{ snooze.speech }}"
         - stop: snoozed
-    - if: "{{ (trigger.slots.request | default('')) != '' }}"
-      then:
-        - if: "{{ r.error != '' }}"
-          then:
-            - set_conversation_response: "{{ r.error }}"
-          else:
-            # A repeating reminder adds r.rec, the recurrence_* fields, and keeps
-            # how it repeats in its notes for listing ("repeat: every Sunday at 9 PM").
-            - action: home_tasks.add_task
-              # "when I get home" (r.arrival) has no due date: notes "on_arrival: yes",
-              # and automation.reminder_on_arrival says it (packages/reminders.yaml).
-              data: >-
-                {% set base = {'list_name': 'Reminders', 'title': r.task[:1] | upper ~ r.task[1:],
-                               'notes': 'satellite: ' ~ satellite ~ ('\nrepeat: ' ~ r.repeat if r.repeat else '')
-                                        ~ ('\non_arrival: yes' if r.arrival | default(0) else '')} %}
-                {{ base if r.arrival | default(0) else
-                   dict(base, due_date=r.date, due_time=r.time, reminders='0', **r.rec) }}
-            - set_conversation_response: "Okay, I'll remind you {{ '' if r.task.startswith('about ') else 'to ' }}{{ r.task }} {{ r.say }}."
+    - choose:
+        # Complete: create it.
+        - conditions: "{{ request != '' and r.error == '' }}"
+          sequence:
+            - action: script.reminder_add
+              data:
+                r: "{{ r }}"
+                satellite: "{{ satellite }}"
+              response_variable: added
+            - set_conversation_response: "{{ added.speech }}"
+        # Missing the reminder or its time, on a satellite that can ask:
+        # reply now, and script.reminder_ask asks for the rest once the reply
+        # has been said ("When should I remind you?", "What's the reminder for?").
+        - conditions: >-
+            {{ can_ask and (request == '' or (r.task != '' and r.error.startswith('Sorry, I need a time'))) }}
+          sequence:
+            - action: script.turn_on
+              target:
+                entity_id: script.reminder_ask
+              data:
+                variables:
+                  request: "{{ request }}"
+                  satellite: "{{ satellite }}"
+            - set_conversation_response: >-
+                {{ 'Okay.' if request == '' else
+                   'Okay, a reminder ' ~ ('' if r.task.startswith('about ') else 'to ') ~ r.task ~ '.' }}
+        - conditions: "{{ request == '' }}"
+          sequence:
+            - set_conversation_response: "Tell me the whole reminder at once, like: remind me to call mom at 5 PM."
+      default:
+        - set_conversation_response: "{{ r.error }}"
 
 # ##################################################
 # Phase 4: "snooze [it] [for 20 minutes]" (and "remind me again ..." in

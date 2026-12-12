@@ -24,6 +24,173 @@ input_text:
     max: 64
 
 script:
+  reminder_add:
+    alias: "Reminder: add"
+    description: >-
+      Create the reminder reminder_parse read (r) for the satellite that asked,
+      and return {speech}: "Okay, I'll remind you to X at 5 PM."
+    mode: parallel
+    max: 10
+    fields:
+      r:
+        description: reminder_parse's result (error must be '')
+        required: true
+        selector:
+          object:
+      satellite:
+        description: assist_satellite entity that asked ('' = any)
+        selector:
+          text:
+    sequence:
+      # A repeating reminder adds r.rec, the recurrence_* fields, and keeps how
+      # it repeats in its notes for listing ("repeat: every Sunday at 9 PM").
+      # "when I get home" (r.arrival) has no due date: notes "on_arrival: yes",
+      # and automation.reminder_on_arrival says it.
+      - action: home_tasks.add_task
+        data: >-
+          {% set base = {'list_name': 'Reminders', 'title': r.task[:1] | upper ~ r.task[1:],
+                         'notes': 'satellite: ' ~ satellite | default('') ~ ('\nrepeat: ' ~ r.repeat if r.repeat else '')
+                                  ~ ('\non_arrival: yes' if r.arrival | default(0) else '')} %}
+          {{ base if r.arrival | default(0) else
+             dict(base, due_date=r.date, due_time=r.time, reminders='0', **r.rec) }}
+      - variables:
+          result:
+            speech: "Okay, I'll remind you {{ '' if r.task.startswith('about ') else 'to ' }}{{ r.task }} {{ r.say }}."
+      - stop: added
+        response_variable: result
+
+  reminder_ask:
+    alias: "Reminder: ask for what's missing"
+    description: >-
+      "remind me to X" without a time, or "set a reminder" alone, from a
+      satellite that can listen: once its reply has been said, ask "What's
+      the reminder for?" and/or "When should I remind you?" with
+      assist_satellite.ask_question, then create the reminder (or say why not).
+      The answer comes back as text and is not run as a command.
+    mode: parallel
+    max: 5
+    fields:
+      request:
+        description: what followed "remind me" ('' = nothing yet)
+        selector:
+          text:
+      satellite:
+        description: the assist_satellite that asked
+        required: true
+        selector:
+          text:
+    sequence:
+      # The conversation reply is still being said: wait for the satellite to
+      # finish (asking while it is busy fails).
+      - delay: 1
+      - wait_template: "{{ is_state(satellite, 'idle') }}"
+        timeout: 30
+        continue_on_timeout: false
+      - variables:
+          # Answers that mean "no answer": silence comes back from Whisper as "You".
+          noise: ['', 'you', 'thank you', 'thanks', 'bye', 'no', 'nothing', 'never mind', 'nevermind',
+                  'cancel', 'stop', 'forget it', 'forget about it', 'no thanks', 'no thank you']
+          question: "{{ \"What's the reminder for?\" if request == '' else 'When should I remind you?' }}"
+      # Never ask with an empty question: its TTS fails and jams the Kitchen
+      # Echo's announcements until the device restarts (CLAUDE.md).
+      - action: assist_satellite.ask_question
+        data:
+          entity_id: "{{ satellite }}"
+          question: "{{ question }}"
+          preannounce: false
+        response_variable: answer
+        continue_on_error: true
+      - variables:
+          heard: >-
+            {{ (answer.sentence | default('') if answer is mapping else '')
+               | lower | regex_replace("[^a-z0-9:' ]", ' ') | regex_replace('\\s+', ' ') | trim }}
+      - if: "{{ heard in noise }}"
+        then:
+          - action: assist_satellite.announce
+            data:
+              entity_id: "{{ satellite }}"
+              message: "Okay, no reminder."
+              preannounce: false
+          - stop: no answer
+      - if: "{{ request == '' }}"
+        then:
+          # Now we have the reminder; it may already say when. Start over with it.
+          - action: script.reminder_ask_next
+            data:
+              request: >-
+                {{ heard if heard is match('(to|about|that|at|in|on|tomorrow|tonight|every|when) ') else 'to ' ~ heard }}
+              satellite: "{{ satellite }}"
+          - stop: next
+      - variables:
+          # "5 pm" / "5:30" -> "at 5 pm"
+          when: "{{ 'at ' ~ heard if heard is match('\\d') else heard }}"
+          r: >-
+            {% from 'reminders.jinja' import reminder_parse %}{{ reminder_parse(request ~ ' ' ~ when) }}
+      - if: "{{ r.error == '' }}"
+        then:
+          - action: script.reminder_add
+            data:
+              r: "{{ r }}"
+              satellite: "{{ satellite }}"
+            response_variable: added
+          - action: assist_satellite.announce
+            data:
+              entity_id: "{{ satellite }}"
+              message: "{{ added.speech }}"
+              preannounce: false
+        else:
+          - action: assist_satellite.announce
+            data:
+              entity_id: "{{ satellite }}"
+              message: "{{ r.error }} The reminder wasn't set."
+              preannounce: false
+
+  # The second step of "set a reminder" (what, then when): a separate script
+  # because a script can't start itself while it is still running.
+  reminder_ask_next:
+    alias: "Reminder: ask, second step"
+    mode: parallel
+    max: 5
+    fields:
+      request:
+        selector:
+          text:
+      satellite:
+        selector:
+          text:
+    sequence:
+      - variables:
+          r: >-
+            {% from 'reminders.jinja' import reminder_parse %}{{ reminder_parse(request) }}
+      - choose:
+          - conditions: "{{ r.error == '' }}"
+            sequence:
+              - action: script.reminder_add
+                data:
+                  r: "{{ r }}"
+                  satellite: "{{ satellite }}"
+                response_variable: added
+              - action: assist_satellite.announce
+                data:
+                  entity_id: "{{ satellite }}"
+                  message: "{{ added.speech }}"
+                  preannounce: false
+          - conditions: "{{ r.task != '' and r.error.startswith('Sorry, I need a time') }}"
+            sequence:
+              - action: script.turn_on
+                target:
+                  entity_id: script.reminder_ask
+                data:
+                  variables:
+                    request: "{{ request }}"
+                    satellite: "{{ satellite }}"
+        default:
+          - action: assist_satellite.announce
+            data:
+              entity_id: "{{ satellite }}"
+              message: "{{ r.error }}"
+              preannounce: false
+
   reminder_snooze:
     alias: "Reminder: snooze"
     description: >-
