@@ -1,7 +1,15 @@
 # Voice reminders: plan
 
 Goal: Alexa-style reminders on the Home Assistant voice satellites (Kitchen Echo,
-Waveshare panel). Plan written 2026-12-11. Phases 0 to 5 done the same day, and two Phase 6 options; "ask When?" is blocked (Phase 6).
+Waveshare panel). Plan written 2026-12-11. Phases 0 to 5 done the same day; the Phase 6 options chosen ("about" read-back, pausing the panel's music, asking "When should I remind you?") done by 2026-12-12.
+
+**Where things stand (paused 2026-12-12):** everything is deployed and pushed. Waiting on the user's live tests:
+- "Alexa, remind me to call mom" → answer the question (the answer path has not been heard live yet).
+- A panel reminder while music plays (pause and resume).
+- A real arrival home with a pending "when I get home" reminder.
+- The restart catch-up (needs an HA restart; ask first).
+
+Nothing else is planned. Possible next items: "skip the next one" for repeating reminders, and "when I leave".
 
 ## 1. Decisions (2026-12-11)
 
