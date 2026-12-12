@@ -1,7 +1,7 @@
 # Voice reminders: plan
 
 Goal: Alexa-style reminders on the Home Assistant voice satellites (Kitchen Echo,
-Waveshare panel). Plan written 2026-12-11. Phases 0 to 5 done the same day; Phase 6 holds the later options.
+Waveshare panel). Plan written 2026-12-11. Phases 0 to 5 done the same day, and two Phase 6 options; "ask When?" is blocked (Phase 6).
 
 ## 1. Decisions (2026-12-11)
 
@@ -192,12 +192,13 @@ voice ──▶ voice_commands/reminders.yaml (conversation triggers, local)
 - [ ] "when I leave": add only if wanted.
 
 ### Phase 6: Later options (separate decisions)
-- **A reminder with no time:** "remind me to call mom" → "When should I remind you?" via `assist_satellite.start_conversation`, and the next answer ("at 5", "in an hour") completes the pending reminder.
-  - Check first which agent receives that answer. HA sends the follow-up to the agent only when it was the agent that asked (see voice-assistant-llm PLAN.md, the follow-up trap).
-  - A satellite-started conversation should run the full pipeline, local commands first.
-- **Waveshare screen:** show the reminder on the panel when it fires, and a "reminders" page with the card.
-- **LLM fallback tool:** give the Groq agent a `reminder_add(text, iso_datetime)` tool for phrasings our sentences miss, with the time read back for confirmation.
-- **Per person:** if more people join HA, one list per person and "remind Jen to…".
+Chosen 2026-12-11: "ask When?" and "pause music", plus a fix to the "about" read-back. Not wanted: the panel screen, the LLM fallback tool and per-person lists (one person in HA).
+- [x] **"about" read-back:** "remind me about the dentist" keeps its "about" in the title ("About the dentist"), so replies say "remind you about the dentist", lists say "about the dentist tomorrow at 9 AM", and announcements drop it ("Reminder: the dentist.").
+- [x] **Pause music on the panel:** the panel speaks on its own media player while its music plays on the LMS player from `music_target` (piCorePlayer "Office"), which nothing lowers. `reminder_deliver` pauses that player if it is playing and resumes it afterwards. The Kitchen Echo lowers its own music during `announce`.
+- [ ] **A reminder with no time** ("remind me to call mom" → "When should I remind you?" → "at 5"). Blocked:
+  - A reply from a sentence trigger or local intent never keeps the mic open: the pipeline builds its `ConversationResult` without `continue_conversation` (HA 2026.12.2 `assist_pipeline`), even when it ends in "?".
+  - `assist_satellite.ask_question` (and `start_conversation`) on the Kitchen Echo (Voice PE firmware 2026.11.3) speaks the question but never starts listening: no pipeline run follows. HA then waits for an answer forever, and the satellite refuses every `announce` (`SatelliteBusyError`), so reminders there would fail, until a voice command on it (taken as the "answer", not acted on) or a reload of its ESPHome config entry. **Don't call `ask_question` on it** until this is understood. With an empty question it fails in TTS and gets stuck the same way. The panel can't play announcements at all.
+  - Ways forward: find out why the Voice PE doesn't listen after `start_conversation` (firmware, its "assistant_2" pipeline slot); or a two-step version without an open mic ("When should I remind you? Say the wake word and the time"), with short answer sentences ("at {when}", "in {when} minutes", "tomorrow at {when}") that act only within a minute of the question.
 
 ## 5. Risks and open questions
 
